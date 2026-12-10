@@ -1,0 +1,8 @@
+nut = cyl(1.4, 0.3, segs=6, axis=y) | rot(0,30,0) | bevel(all, 0.07) | mat("steel", color=(0.80,0.81,0.84), metallic=0.85, roughness=0.32)
+washer = pipe(1.16, 1.06, 0.08) | rot(90,0,0) | move(0,-0.17,0) | mat("steel_dark", color=(0.55,0.56,0.6), metallic=0.85, roughness=0.4)
+face = cyl(1.06, 0.08, axis=y, at=(0,-0.17,0)) | mat("face", color=(0.05,0.06,0.08), roughness=0.6)
+arc = pipe(0.96, 0.8, 0.05) | rot(90,0,0) | move(0,-0.22,0) | cut(box(2.2,1,2.2, at=(0,0,-1.556), rot=(0,45,0))) | cut(box(4,1,4, at=(0.75,0,-1.85), rot=(0,-22,0)) | intersect(box(2,1,4, at=(1,0,0)))) | mat("orange", color=(1,0.48,0.18), roughness=0.4)
+redline = pipe(0.96, 0.8, 0.05) | rot(90,0,0) | move(0,-0.22,0) | cut(box(2.2,1,2.2, at=(0,0,-1.556), rot=(0,45,0))) | intersect(box(4,1,4, at=(0.75,0,-1.85), rot=(0,-22,0))) | intersect(box(2,1,4, at=(1,0,0))) | mat("red", color=(0.93,0.16,0.14), roughness=0.4)
+ticks = box(0.04, 0.04, 0.11, at=(0,0,0.68)) | radial(12, axis=y) | move(0,-0.21,0) | cut(box(2.2,1,2.2, at=(0,0,-1.556), rot=(0,45,0))) | mat("tick", color=(0.72,0.74,0.78), roughness=0.5)
+needle = box(0.52, 0.08, 0.13, at=(0.26,0,0)) | add(cyl(0.17, 0.08, axis=y, at=(0.55,0,0))) | cut(box(0.25, 1, 0.12, at=(0.66,0,0))) | add(cyl(0.14, 0.08, axis=y)) | rot(0,-58,0) | move(0,-0.25,0) | mat("orange", color=(1,0.48,0.18), roughness=0.35)
+hub = cyl(0.07, 0.12, axis=y, at=(0,-0.3,0)) | mat("steel", color=(0.80,0.81,0.84), metallic=0.85, roughness=0.32)
