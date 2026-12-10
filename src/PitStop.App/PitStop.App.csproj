@@ -11,6 +11,7 @@
     <AssemblyName>PitStop</AssemblyName>
     <RootNamespace>PitStop.App</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>pitstop.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PitStop.Core\PitStop.Core.csproj" />
@@ -18,5 +19,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="pitstop.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

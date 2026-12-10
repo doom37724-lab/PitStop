@@ -30,10 +30,11 @@ svg { display: block; }
   background: var(--side); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; padding: 26px 16px 20px;
 }
-.brand { padding: 0 10px 26px; }
+.brand { padding: 0 4px 26px; display: flex; align-items: center; gap: 10px; }
+.logo { width: 40px; height: 40px; flex: none; }
 .word { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 700; font-size: 25px; letter-spacing: -.5px; }
 .word span { color: var(--accent); }
-.tag { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.tag { color: var(--muted); font-size: 11px; margin-top: 1px; white-space: nowrap; }
 nav { display: flex; flex-direction: column; gap: 2px; }
 .nav {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px;

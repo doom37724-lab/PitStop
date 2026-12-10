@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<polygon points="128.0,4.0 235.4,66.0 235.4,190.0 128.0,252.0 20.6,190.0 20.6,66.0" fill="#5A5E66"/>
+<polygon points="128.0,8.0 231.9,68.0 231.9,188.0 128.0,248.0 24.1,188.0 24.1,68.0" fill="#8C9098"/>
+<polygon points="24.1,188.0 24.1,68.0 128.0,8.0 231.9,68.0 128.0,128.0" fill="#D3D5DA"/>
+<polygon points="128.0,18.0 223.3,73.0 223.3,183.0 128.0,238.0 32.7,183.0 32.7,73.0" fill="#B4B7BE"/>
+<circle cx="128" cy="128" r="97" fill="#5E626B"/>
+<circle cx="128" cy="128" r="90" fill="#0D0F13"/>
+<path d="M77.1 178.9A72.0 72.0 0 1 1 194.8 101.0" fill="none" stroke="#FF7A2F" stroke-width="15"/>
+<path d="M194.8 101.0A72.0 72.0 0 0 1 178.9 178.9" fill="none" stroke="#E8322B" stroke-width="15"/>
+<g stroke="#9CA2AD" stroke-width="3.2" stroke-linecap="butt"><line x1="92.6" y1="163.4" x2="85.6" y2="170.4"/><line x1="79.7" y1="140.9" x2="70.0" y2="143.5"/><line x1="79.7" y1="115.1" x2="70.0" y2="112.5"/><line x1="92.6" y1="92.6" x2="85.6" y2="85.6"/><line x1="115.1" y1="79.7" x2="112.5" y2="70.0"/><line x1="140.9" y1="79.7" x2="143.5" y2="70.0"/><line x1="163.4" y1="92.6" x2="170.4" y2="85.6"/><line x1="176.3" y1="115.1" x2="186.0" y2="112.5"/><line x1="176.3" y1="140.9" x2="186.0" y2="143.5"/><line x1="163.4" y1="163.4" x2="170.4" y2="170.4"/></g>
+<mask id="jaw"><rect width="256" height="256" fill="#fff"/><polygon points="148.3,85.3 155.7,73.4 164.9,79.1 157.5,91.0" fill="#000"/></mask>
+<g mask="url(#jaw)"><polygon points="123.1,124.9 146.9,86.8 156.8,92.9 132.9,131.1" fill="#FF7A2F"/>
+<circle cx="151.8" cy="89.8" r="14" fill="#FF7A2F" stroke="#0D0F13" stroke-width="2.2"/></g>
+<circle cx="128" cy="128" r="12" fill="#FF7A2F"/>
+<circle cx="128" cy="128" r="5.5" fill="#D3D5DA"/>
+</svg>

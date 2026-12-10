@@ -24,6 +24,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "PitStop";
+        Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "pitstop.ico")); // approved wheel-nut logo, all sizes (16 px one is simplified)
         BackColor = Bg;
         ClientSize = new Size(1180, 760);
         MinimumSize = new Size(980, 680);
