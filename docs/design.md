@@ -1,6 +1,13 @@
 # PitStop — design
 
-*"Quick pit stop for your PC."* Written 2026-12-10. Status: **approved by owner 2026-12-10.**
+*"Quick pit stop for your PC."* Written 2026-12-10. Status: **approved by owner 2026-12-10. Version 0.1.0 built the same day** (all four features, the icon by the clock, the installer).
+
+**Where version 0.1.0 differs from this design (honest list):**
+- Cleanup doesn't do Windows' own temp folder yet (it needs admin). Only your own temp folder, Downloads and the duplicate folders.
+- Startup shows Run entries and Startup folders. It doesn't show Microsoft Store apps' startup items, scheduled tasks or services yet.
+- Added for safety: cleanup never looks inside program or game folders (any folder with .exe/.dll files) or hidden folders, because games ship duplicate files on purpose.
+- Startup can also switch entries back **on** (also recorded and undoable).
+- Not tested yet: the Windows admin prompt for all-users startup apps, Windows 10, and a friend's PC (see `docs/friend-test.md`).
 
 ## Why
 The owner saw the "Zyon Optimizer" TikTok ad and liked the idea: one app that shows what's slowing the PC down and cleans it up. But apps like that are usually snake oil. They hide what they change, they show scary made-up numbers, and their changes can't be undone. PitStop is the honest version, for the owner and their friends.
