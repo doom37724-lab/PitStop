@@ -7,32 +7,64 @@ using PitStop.Core;
 namespace PitStop.App;
 
 /// <summary>
-/// The PitStop window: a native window holding a WebView2 that shows wwwroot/.
-/// C# measures (read-only) and posts one snapshot a second; the page only displays.
+/// The PitStop window plus its icon by the clock.
+/// - Window open: reads the PC once a second and shows it in a WebView2 page (wwwroot/).
+/// - Window closed with X: PitStop keeps running by the clock, does a cheap reading every 5 seconds
+///   and warns when one program hogs the CPU or memory. The WebView is released to save memory.
+/// Everything here is read-only: PitStop changes nothing on the PC.
 /// </summary>
 public sealed class MainForm : Form
 {
     static readonly Color Bg = Color.FromArgb(0x0D, 0x0F, 0x13);
-    static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PitStop");
+    static readonly TimeSpan OpenInterval = TimeSpan.FromSeconds(1), ClockInterval = TimeSpan.FromSeconds(5);
 
-    readonly WebView2 _web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Bg };
     readonly Sampler _sampler = new();
+    readonly HogWatch _hogs;
+    readonly NotifyIcon _tray;
+    readonly ToolStripMenuItem _warnItem;
     readonly CancellationTokenSource _stop = new();
-    volatile bool _visible = true;
-    bool _pageReady;
+    readonly PeriodicTimer _timer = new(OpenInterval);
+    AppSettings _settings = AppSettings.Load();
 
-    public MainForm()
+    WebView2? _web;
+    volatile bool _pageReady, _showing;
+    bool _allowVisible, _quitting, _loopStarted;
+
+    public MainForm(bool startHidden)
     {
         Text = "PitStop";
-        Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "pitstop.ico")); // approved wheel-nut logo, all sizes (16 px one is simplified)
+        Icon = new Icon(Path.Combine(AppContext.BaseDirectory, "pitstop.ico"));
         BackColor = Bg;
         ClientSize = new Size(1180, 760);
         MinimumSize = new Size(980, 680);
         StartPosition = FormStartPosition.CenterScreen;
-        Controls.Add(_web);
-        Resize += (_, _) => _visible = WindowState != FormWindowState.Minimized;
-        Load += async (_, _) => await StartAsync();
-        FormClosing += (_, _) => _stop.Cancel();
+        _allowVisible = !startHidden;
+        _showing = !startHidden;
+        if (startHidden) _timer.Period = ClockInterval;
+
+        _hogs = new HogWatch(_settings.ToLimits()) { Enabled = _settings.WarningsOn };
+
+        _warnItem = new ToolStripMenuItem("Warn me when an app hogs the PC") { Checked = _settings.WarningsOn, CheckOnClick = true };
+        _warnItem.CheckedChanged += (_, _) => SetWarnings(_warnItem.Checked);
+        var menu = new ContextMenuStrip { Renderer = new DarkMenu(), Font = new Font("Segoe UI", 9.5f) };
+        menu.Items.Add(new ToolStripMenuItem("Open PitStop", null, (_, _) => ShowFromClock()) { Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) });
+        menu.Items.Add(_warnItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem("Quit PitStop", null, (_, _) => Quit()));
+        _tray = new NotifyIcon { Icon = Icon, Text = "PitStop: watching your PC", ContextMenuStrip = menu, Visible = true };
+        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowFromClock(); };
+        _tray.BalloonTipClicked += (_, _) => ShowFromClock();
+
+        Resize += (_, _) => _showing = Visible && WindowState != FormWindowState.Minimized;
+        FormClosing += OnClosing;
+    }
+
+    // ---------- window <-> clock ----------
+
+    protected override void SetVisibleCore(bool value)
+    {
+        if (!_allowVisible) { value = false; if (!IsHandleCreated) CreateHandle(); }
+        base.SetVisibleCore(value);
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -42,12 +74,80 @@ public sealed class MainForm : Form
         DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int));
         int caption = Bg.R | (Bg.G << 8) | (Bg.B << 16); // title bar colour (Windows 11 only; ignored on 10)
         DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));
+        if (!_loopStarted) { _loopStarted = true; _ = Task.Run(() => LoopAsync(_stop.Token)); }
+    }
+
+    protected override async void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        await EnsureWebAsync();
     }
 
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int value, int size);
 
-    async Task StartAsync()
+    /// <summary>Open the window (from the clock icon, a warning, or a second launch of PitStop).</summary>
+    public async void ShowFromClock()
     {
+        _allowVisible = true;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        _showing = true;
+        _timer.Period = OpenInterval;
+        await EnsureWebAsync();
+    }
+
+    void HideToClock()
+    {
+        Hide();
+        _showing = false;
+        _timer.Period = ClockInterval;
+        // Let go of the web page and its helper processes: by the clock PitStop needs far less memory.
+        _pageReady = false;
+        if (_web is not null) { Controls.Remove(_web); _web.Dispose(); _web = null; }
+
+        if (!_settings.ClockTipShown)
+        {
+            _tray.ShowBalloonTip(8000, "PitStop is still running by the clock",
+                "It will tell you if an app hogs your PC. Right-click its icon to turn warnings off or quit.", ToolTipIcon.None);
+            _settings = _settings with { ClockTipShown = true };
+            TrySave();
+        }
+    }
+
+    void OnClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (e.CloseReason == CloseReason.UserClosing && !_quitting)
+        {
+            e.Cancel = true;   // X = keep running by the clock
+            HideToClock();
+            return;
+        }
+        _stop.Cancel();
+        _tray.Visible = false;
+    }
+
+    void Quit()
+    {
+        _quitting = true;
+        _tray.Visible = false;
+        Close();
+    }
+
+    void SetWarnings(bool on)
+    {
+        _hogs.Enabled = on;
+        _settings = _settings with { WarningsOn = on };
+        TrySave();
+    }
+
+    void TrySave() { try { _settings.Save(); } catch { /* settings are nice-to-have; never crash over them */ } }
+
+    // ---------- the page ----------
+
+    async Task EnsureWebAsync()
+    {
+        if (_web is not null) return;
         try { CoreWebView2Environment.GetAvailableBrowserVersionString(); }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -55,13 +155,16 @@ public sealed class MainForm : Form
                 "PitStop needs Microsoft Edge WebView2, a free part of Windows that's missing on this PC.\n\n" +
                 "Get the 'Evergreen Bootstrapper' from https://go.microsoft.com/fwlink/p/?LinkId=2124703, run it, then open PitStop again.",
                 "PitStop", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            Close();
             return;
         }
 
-        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(DataDir, "WebView2"));
-        await _web.EnsureCoreWebView2Async(env);
-        var cw = _web.CoreWebView2;
+        var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Bg };
+        _web = web;
+        Controls.Add(web);
+        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(AppSettings.Folder, "WebView2"));
+        await web.EnsureCoreWebView2Async(env);
+        if (_web != web) return; // hidden again while starting
+        var cw = web.CoreWebView2;
         cw.Settings.AreDefaultContextMenusEnabled = false;
         cw.Settings.IsStatusBarEnabled = false;
         cw.Settings.IsZoomControlEnabled = false;
@@ -72,39 +175,98 @@ public sealed class MainForm : Form
         cw.SetVirtualHostNameToFolderMapping("app.pitstop", Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.DenyCors);
         cw.NavigationCompleted += (_, _) => _pageReady = true;
         cw.Navigate("https://app.pitstop/index.html");
-
-        _ = Task.Run(() => LoopAsync(_stop.Token));
     }
+
+    // ---------- reading loop ----------
 
     async Task LoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         bool primed = false;
-        do
+        try
         {
-            if (!_visible || !_pageReady) continue; // no measuring while minimised: PitStop stays cheap
-            string json;
-            try
+            do
             {
-                var snap = _sampler.Sample();
-                json = primed
-                    ? JsonSerializer.Serialize(View.From(snap), View.Json)
-                    : JsonSerializer.Serialize(new { type = "progress", step = 1, of = 2, text = "Measuring CPU, disk and graphics card…" }, View.Json);
-                primed = true;
+                bool showing = _showing;
+                string? json = null;
+                List<HogWarning> warnings = [];
+                try
+                {
+                    var snap = _sampler.Sample(full: showing);
+                    if (primed) warnings = _hogs.Feed(snap, DateTime.Now);
+                    if (showing && _pageReady)
+                        json = primed
+                            ? JsonSerializer.Serialize(View.From(snap), View.Json)
+                            : JsonSerializer.Serialize(new { type = "progress", step = 1, of = 2, text = "Measuring CPU, disk and graphics card…" }, View.Json);
+                    primed = true;
+                }
+                catch (Exception ex)
+                {
+                    if (showing && _pageReady)
+                        json = JsonSerializer.Serialize(new { type = "error", text = "PitStop couldn't read your PC's numbers: " + ex.Message }, View.Json);
+                }
+
+                if (ct.IsCancellationRequested) break;
+                if (json is not null || warnings.Count > 0)
+                    BeginInvoke(() =>
+                    {
+                        if (json is not null && _pageReady) _web?.CoreWebView2?.PostWebMessageAsJson(json);
+                        if (warnings.Count > 0) Warn(warnings);
+                    });
             }
-            catch (Exception ex)
-            {
-                json = JsonSerializer.Serialize(new { type = "error", text = "PitStop couldn't read your PC's numbers: " + ex.Message }, View.Json);
-            }
-            if (ct.IsCancellationRequested) break;
-            try { BeginInvoke(() => _web.CoreWebView2?.PostWebMessageAsJson(json)); } catch (InvalidOperationException) { break; }
+            while (await _timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
         }
-        while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
+        catch (OperationCanceledException) { }
+        catch (InvalidOperationException) { /* window already gone */ }
+    }
+
+    void Warn(List<HogWarning> warnings)
+    {
+        string title = warnings.Count == 1 ? $"{warnings[0].App} is hogging your PC" : $"{warnings.Count} apps are hogging your PC";
+        string text = string.Join("\n", warnings.Select(w => w.Text)) + "\nClick to see what's using your PC.";
+        _tray.ShowBalloonTip(10000, title, text, ToolTipIcon.None);
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _stop.Cancel(); _sampler.Dispose(); _web.Dispose(); }
+        if (disposing)
+        {
+            _stop.Cancel();
+            _timer.Dispose();
+            _tray.Dispose();
+            _sampler.Dispose();
+            _web?.Dispose();
+        }
         base.Dispose(disposing);
+    }
+
+    /// <summary>Dark right-click menu for the clock icon, matching the app.</summary>
+    sealed class DarkMenu() : ToolStripProfessionalRenderer(new Colors())
+    {
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = Color.FromArgb(0xEC, 0xEE, 0xF2); base.OnRenderItemText(e); }
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var r = e.ImageRectangle;
+            using var pen = new Pen(Color.FromArgb(0xFF, 0x7A, 0x2F), 2f);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.DrawLines(pen, [new(r.Left + 3, r.Top + r.Height / 2), new(r.Left + r.Width / 2 - 1, r.Bottom - 4), new(r.Right - 3, r.Top + 4)]);
+        }
+        sealed class Colors : ProfessionalColorTable
+        {
+            static readonly Color Panel = Color.FromArgb(0x1A, 0x1F, 0x27), Hover = Color.FromArgb(0x26, 0x2C, 0x37), Line = Color.FromArgb(0x2C, 0x33, 0x40);
+            public override Color ToolStripDropDownBackground => Panel;
+            public override Color ImageMarginGradientBegin => Panel;
+            public override Color ImageMarginGradientMiddle => Panel;
+            public override Color ImageMarginGradientEnd => Panel;
+            public override Color MenuBorder => Line;
+            public override Color MenuItemBorder => Hover;
+            public override Color MenuItemSelected => Hover;
+            public override Color MenuItemSelectedGradientBegin => Hover;
+            public override Color MenuItemSelectedGradientEnd => Hover;
+            public override Color SeparatorDark => Line;
+            public override Color SeparatorLight => Line;
+            public override Color CheckBackground => Panel;
+            public override Color CheckSelectedBackground => Hover;
+            public override Color CheckPressedBackground => Hover;
+        }
     }
 }

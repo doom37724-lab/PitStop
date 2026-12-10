@@ -30,6 +30,7 @@ public sealed class Pdh : IDisposable
     }
 
     public sealed record Reading(double? GpuTotal, IReadOnlyDictionary<int, double> GpuByPid, double? DiskActive);
+    public static readonly Reading Skipped = new(null, new Dictionary<int, double>(), null);
 
     public Reading Collect()
     {

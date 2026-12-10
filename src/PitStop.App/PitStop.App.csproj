@@ -12,6 +12,10 @@
     <RootNamespace>PitStop.App</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>pitstop.ico</ApplicationIcon>
+    <Product>PitStop</Product>
+    <AssemblyTitle>PitStop</AssemblyTitle>
+    <Description>PitStop</Description>
+    <Version>0.1.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PitStop.Core\PitStop.Core.csproj" />

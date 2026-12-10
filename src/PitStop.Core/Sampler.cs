@@ -12,13 +12,14 @@ public sealed class Sampler : IDisposable
     List<ProcSample> _prev = new();
     long _prevTicks;
 
-    public Snapshot Sample()
+    /// <param name="full">false = cheap reading for the icon by the clock: programs, CPU and memory only (no disk/graphics card).</param>
+    public Snapshot Sample(bool full = true)
     {
         long now = Stopwatch.GetTimestamp();
         var procs = ProcessReader.ReadAll();
         var cpu = _sys.CpuPercent();
         var (used, total) = SystemReader.Memory();
-        var pdh = _pdh.Collect();
+        var pdh = full ? _pdh.Collect() : Pdh.Skipped;
 
         long elapsed100ns = _prevTicks == 0 ? 0 : (long)((now - _prevTicks) * (1e7 / Stopwatch.Frequency));
         var apps = Aggregate.ByApp(_prev, procs, elapsed100ns, Environment.ProcessorCount, pdh.GpuByPid, _names.NameOf);
