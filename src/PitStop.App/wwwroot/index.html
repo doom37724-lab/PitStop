@@ -15,20 +15,21 @@
       </div>
     </div>
     <nav>
-      <a class="nav on"><svg viewBox="0 0 24 24"><path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/></svg>Overview</a>
-      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>Game mode<i>Soon</i></a>
-      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg>Startup<i>Soon</i></a>
-      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M14 4l-4 9"/><path d="M6 13h9l2 7H4z"/></svg>Cleanup<i>Soon</i></a>
-      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/></svg>History<i>Soon</i></a>
-      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings<i>Soon</i></a>
+      <a class="nav on" data-view="overview"><svg viewBox="0 0 24 24"><path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/></svg>Overview</a>
+      <a class="nav" data-view="game"><svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>Game mode</a>
+      <a class="nav" data-view="startup"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg>Startup</a>
+      <a class="nav" data-view="cleanup"><svg viewBox="0 0 24 24"><path d="M14 4l-4 9"/><path d="M6 13h9l2 7H4z"/></svg>Cleanup</a>
+      <a class="nav" data-view="history"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/></svg>History</a>
+      <a class="nav" data-view="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</a>
     </nav>
     <div class="promise">
-      <b>PitStop only looks.</b>
-      Nothing on this PC is changed unless you pick it, and every change can be undone.
+      <b>You're in control.</b>
+      Nothing on this PC changes unless you pick it, and every change can be undone in History.
     </div>
   </aside>
 
   <main>
+   <div class="view on" id="v-overview">
     <header>
       <div>
         <h1>Overview</h1>
@@ -65,7 +66,44 @@
         <p class="foot" id="listNote">&nbsp;</p>
       </div>
     </section>
+   </div>
+
+   <div class="view" id="v-game">
+    <header><div><h1>Game mode</h1><p class="sub">Close heavy background apps before you play. <b>Back to normal</b> reopens them.</p></div>
+      <button class="btn ghost" id="gmRefresh">Look again</button></header>
+    <div id="gmBody"><div class="loading"><span class="spin"></span>Looking at what's running…</div></div>
+   </div>
+
+   <div class="view" id="v-startup">
+    <header><div><h1>Startup</h1><p class="sub">Apps that start when you sign in. Switching one off works just like Task Manager, and you can switch it back any time.</p></div></header>
+    <div id="stBody"><div class="loading"><span class="spin"></span>Reading your startup apps…</div></div>
+   </div>
+
+   <div class="view" id="v-cleanup">
+    <header><div><h1>Cleanup</h1><p class="sub">Find files you probably don't need. What you pick goes to the <b>Recycle Bin</b>, never deleted for good, and can be put back from History.</p></div></header>
+    <div id="clBody"></div>
+   </div>
+
+   <div class="view" id="v-history">
+    <header><div><h1>History</h1><p class="sub">Every change PitStop has made, newest first. Undo any one of them, or all of them.</p></div>
+      <button class="btn ghost" id="hiUndoAll">Undo everything</button></header>
+    <div id="hiBody"><div class="loading"><span class="spin"></span>Loading…</div></div>
+   </div>
+
+   <div class="view" id="v-settings">
+    <header><div><h1>Settings</h1><p class="sub">Changes are saved straight away.</p></div></header>
+    <div id="seBody"><div class="loading"><span class="spin"></span>Loading…</div></div>
+   </div>
   </main>
+
+  <div class="modal" id="modal" hidden>
+    <div class="box">
+      <h3 id="mTitle"></h3>
+      <div id="mBody"></div>
+      <div class="actions"><button class="btn ghost" id="mNo">Cancel</button><button class="btn" id="mYes">Go ahead</button></div>
+    </div>
+  </div>
+  <div class="toast" id="toast" hidden></div>
 
   <div class="analyze" id="analyze">
     <div class="aring">
@@ -77,5 +115,6 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="screens.js"></script>
 </body>
 </html>

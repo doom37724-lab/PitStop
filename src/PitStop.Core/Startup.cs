@@ -97,10 +97,16 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
 
     sealed record UndoData(string Id, string Name, bool Machine, string ApprovedKey, string ValueName, byte[]? Previous);
 
-    /// <summary>Turn the picked entries off. Recorded in the history first; all-users entries ask Windows for admin rights once.</summary>
-    public (Change change, List<string> problems) TurnOff(IReadOnlyCollection<string> ids)
+    public (Change change, List<string> problems) TurnOff(IReadOnlyCollection<string> ids) => Set(ids, on: false);
+    public (Change change, List<string> problems) TurnOn(IReadOnlyCollection<string> ids) => Set(ids, on: true);
+
+    /// <summary>The bytes Task Manager writes to turn an entry on.</summary>
+    public static byte[] EnabledBytes() => [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    /// <summary>Turn the picked entries off (or on). Recorded in the history first; all-users entries ask Windows for admin rights once.</summary>
+    (Change change, List<string> problems) Set(IReadOnlyCollection<string> ids, bool on)
     {
-        var all = List().Where(i => ids.Contains(i.Id) && i.Enabled).ToList();
+        var all = List().Where(i => ids.Contains(i.Id) && i.Enabled != on).ToList();
         var plan = all.Select(i =>
         {
             var src = Enum.Parse<StartupSource>(i.Id.Split('|')[0]);
@@ -108,12 +114,13 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
             var valueName = i.Id[(i.Id.IndexOf('|') + 1)..];
             return new UndoData(i.Id, i.Name, machine, approvedKey, valueName, ReadApproved(machine, approvedKey, valueName));
         }).ToList();
-        var change = history.Begin(ChangeKind, $"Turned off {Plural(plan.Count)} at startup", plan.Select(p => p.Name), plan);
+        var change = history.Begin(ChangeKind, $"Turned {(on ? "on" : "off")} {Plural(plan.Count)} at startup", plan.Select(p => p.Name), plan);
 
         var now = DateTime.Now;
         var problems = new List<string>();
-        var userWrites = plan.Where(p => !p.Machine).Select(p => new RegWrite(false, p.ApprovedKey, p.ValueName, DisabledBytes(now))).ToList();
-        var adminWrites = plan.Where(p => p.Machine).Select(p => new RegWrite(true, p.ApprovedKey, p.ValueName, DisabledBytes(now))).ToList();
+        byte[] Bytes() => on ? EnabledBytes() : DisabledBytes(now);
+        var userWrites = plan.Where(p => !p.Machine).Select(p => new RegWrite(false, p.ApprovedKey, p.ValueName, Bytes())).ToList();
+        var adminWrites = plan.Where(p => p.Machine).Select(p => new RegWrite(true, p.ApprovedKey, p.ValueName, Bytes())).ToList();
         var (okUser, errUser) = Apply(userWrites);
         if (!okUser) problems.Add(errUser ?? "Couldn't change your startup apps.");
         if (adminWrites.Count > 0)
@@ -122,8 +129,8 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
             if (!okAdmin) problems.Add(errAdmin ?? "Admin rights were not given, so apps for everyone on this PC were left on.");
         }
 
-        // what really changed = entries now reading as off
-        var done = plan.Where(p => !IsEnabled(ReadApproved(p.Machine, p.ApprovedKey, p.ValueName))).ToList();
+        // what really changed = entries that now read the way we wanted
+        var done = plan.Where(p => IsEnabled(ReadApproved(p.Machine, p.ApprovedKey, p.ValueName)) == on).ToList();
         var state = done.Count == plan.Count ? ChangeState.Done : done.Count == 0 ? ChangeState.Failed : ChangeState.PartlyDone;
         change = history.Finish(change.Id, state, problems.Count == 0 ? null : string.Join(" ", problems), done);
         return (change, problems);
@@ -139,8 +146,16 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         var (okM, errM) = machine.Count > 0 ? runAsAdmin(machine) : (true, null);
         var back = data.Where(d => IsEnabled(ReadApproved(d.Machine, d.ApprovedKey, d.ValueName)) == IsEnabled(d.Previous)).Select(d => d.Name).ToList();
         bool ok = okU && okM && back.Count == data.Count;
-        return (ok, ok ? $"Turned back on: {string.Join(", ", back)}." : string.Join(" ", new[] { errU, errM, $"Put back {back.Count} of {data.Count}." }.Where(s => s is not null)));
+        return (ok, ok ? $"Put back as before: {string.Join(", ", back)}." : string.Join(" ", new[] { errU, errM, $"Put back {back.Count} of {data.Count}." }.Where(s => s is not null)));
     }
+
+    /// <summary>
+    /// The admin helper only ever writes Windows' startup on/off switches: anything else is refused,
+    /// so the elevated helper can't be misused to change other parts of the system.
+    /// </summary>
+    public static bool IsAllowedAdminWrite(RegWrite w) =>
+        w.Machine && w.Key.StartsWith(Approved, StringComparison.OrdinalIgnoreCase) && !w.Key.Contains("..") &&
+        (w.Bytes is null || w.Bytes.Length == 12);
 
     /// <summary>Apply registry writes in this process (used for your own account, and by the admin helper).</summary>
     public static (bool ok, string? error) Apply(List<RegWrite> writes)

@@ -111,6 +111,7 @@ if (window.chrome && chrome.webview) {
     const m = e.data;
     if (m.type === "progress") analyzing(100 * m.step / m.of, m.text);
     else if (m.type === "snapshot") onSnapshot(m);
-    else if (m.type === "error") { analyze.classList.remove("done"); analyze.classList.add("error"); analyzing(100, m.text); }
+    else if (m.type === "error" && !analyze.classList.contains("done")) { analyze.classList.add("error"); analyzing(100, m.text); }
+    else window.PitStopScreens?.on(m);
   });
 }

@@ -1,0 +1,102 @@
+// PitStop click-through test (developer build only). Run by tools\ui-test.ps1, which prepares a dummy app,
+// a made-up startup entry and made-up old files. This script only ever ticks those test items.
+(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const until = async (f, ms = 20000, what = "") => {
+    const t = Date.now();
+    while (Date.now() - t < ms) { try { if (f()) return; } catch { } await sleep(150); }
+    throw new Error("timed out waiting for " + (what || f.toString()));
+  };
+  const log = text => chrome.webview.postMessage({ type: "test.log", text });
+  let shotDone = false;
+  chrome.webview.addEventListener("message", e => { if (e.data?.type === "test.shotDone") shotDone = true; });
+  const shot = async name => { shotDone = false; chrome.webview.postMessage({ type: "test.shot", name }); await until(() => shotDone, 10000, "screenshot " + name); };
+  const el = id => document.getElementById(id);
+  const go = async view => { document.querySelector(`.nav[data-view=${view}]`).click(); await sleep(200); };
+  const confirmYes = async name => { await until(() => !el("modal").hidden, 10000, "confirm box"); await sleep(250); if (name) await shot(name); el("mYes").click(); };
+  const toastText = () => el("toast").hidden ? "" : el("toast").textContent;
+  const waitToast = async () => { el("toast").hidden = true; await until(() => !el("toast").hidden, 60000, "result message"); return el("toast").textContent; };
+  const tick = box => { if (!box.checked) { box.checked = true; box.dispatchEvent(new Event("change")); } };
+  const untick = box => { if (box.checked) { box.checked = false; box.dispatchEvent(new Event("change")); } };
+
+  try {
+    await until(() => el("analyze").classList.contains("done"), 20000, "first reading");
+    await sleep(1500);
+    await shot("01-overview");
+
+    // ---- Game mode: close only the dummy app, then Back to normal ----
+    await go("game");
+    await until(() => el("gmStart") || el("gmStop"), 30000, "game mode list");
+    if (el("gmStop")) throw new Error("game mode was already on in the test data folder");
+    await shot("02-game-suggested");
+    document.querySelectorAll(".gm-tick").forEach(untick);
+    const dummy = document.querySelector('.gm-tick[data-key="pitstopdummy"]');
+    if (!dummy) throw new Error("the heavy dummy app was not suggested");
+    tick(dummy);
+    await sleep(200);
+    el("gmStart").click();
+    await confirmYes("03-game-confirm");
+    await until(() => el("gmStop"), 30000, "game mode on");
+    await sleep(300);
+    await shot("04-game-on");
+    log("game mode result: " + [...document.querySelectorAll(".outcomes li")].map(li => li.textContent).join(" | "));
+    el("gmStop").click();
+    await confirmYes();
+    log("back to normal: " + await waitToast());
+    await sleep(1500);
+    await shot("05-game-back-to-normal");
+
+    // ---- Startup: switch off the made-up entry ----
+    await go("startup");
+    await until(() => document.querySelector(".st-sw"), 20000, "startup list");
+    const sw = [...document.querySelectorAll(".st-sw")].find(s => s.dataset.id.startsWith("UserRun|PitStopTest-UI"));
+    if (!sw) throw new Error("test startup entry not listed");
+    sw.checked = false; sw.dispatchEvent(new Event("change"));
+    await sleep(200);
+    await shot("06-startup-pending");
+    el("stApply").click();
+    await confirmYes("07-startup-confirm");
+    log("startup: " + await waitToast());
+    await sleep(300);
+    await shot("08-startup-done");
+
+    // ---- Cleanup: scan, tick only the made-up old files, recycle ----
+    await go("cleanup");
+    el("clScan").click();
+    await sleep(300);
+    await shot("09-cleanup-scanning");
+    await until(() => document.querySelector(".cl-one") || document.querySelector("#clBody .empty"), 120000, "scan results");
+    document.querySelectorAll(".cl-more").forEach(b => b.click());
+    await sleep(300);
+    const mine = [...document.querySelectorAll(".cl-one")].filter(c => c.dataset.p.includes("PitStopUITest"));
+    if (mine.length !== 3) throw new Error("expected 3 test files, found " + mine.length);
+    for (const c of [...document.querySelectorAll(".cl-one")].filter(c => c.dataset.p.includes("PitStopUITest"))) tick(c), await sleep(50);
+    await sleep(300);
+    // put the test files at the top of the screenshot
+    document.querySelector(".cl-one:checked")?.closest(".cat")?.scrollIntoView();
+    await shot("10-cleanup-results");
+    el("clGo").click();
+    await confirmYes("11-cleanup-confirm");
+    log("cleanup: " + await waitToast());
+
+    // ---- History: undo everything ----
+    await go("history");
+    await until(() => document.querySelector(".hist"), 20000, "history list");
+    await shot("12-history");
+    el("hiUndoAll").click();
+    await confirmYes("13-history-confirm");
+    log("undo all: " + await waitToast());
+    await sleep(300);
+    await shot("14-history-undone");
+
+    // ---- Settings ----
+    await go("settings");
+    await until(() => el("seWarn"), 10000, "settings");
+    await shot("15-settings");
+    log("ALL STEPS OK");
+  } catch (e) {
+    log("FAIL: " + e.message);
+    try { await shot("zz-fail"); } catch { }
+  }
+  chrome.webview.postMessage({ type: "test.quit" });
+})();

@@ -1,0 +1,51 @@
+# Click-through test of every PitStop screen, using ONLY test items it makes itself:
+#  - a dummy app that uses 600 MB (for game mode to suggest and close),
+#  - a made-up startup entry "PitStopTest-UI" (switched off, then back on),
+#  - three made-up "old" files in %TEMP%\PitStopUITest (recycled, then restored).
+# Uses its own data folder, so your real PitStop history and settings are not touched.
+# Run: powershell -ExecutionPolicy Bypass -File tools\ui-test.ps1
+$ErrorActionPreference = "Stop"
+$repo = Split-Path $PSScriptRoot -Parent
+$exe = Join-Path $repo "src\PitStop.App\bin\Debug\net10.0-windows\win-x64\PitStop.exe"
+$dummy = Join-Path $repo "tests\PitStopDummy\bin\Debug\net10.0-windows\PitStopDummy.exe"
+$work = Join-Path $env:TEMP "PitStopUITest"
+$shots = Join-Path $repo "docs\screenshots\ui"
+$run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$approved = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+
+Get-Process PitStop -ErrorAction SilentlyContinue | Stop-Process
+Get-Process PitStopDummy -ErrorAction SilentlyContinue | Stop-Process
+if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+if (Test-Path $shots) { Remove-Item $shots -Recurse -Force }
+New-Item -ItemType Directory -Force "$work\data", "$work\old", $shots | Out-Null
+
+# made-up old files
+$old = (Get-Date).AddDays(-30)
+foreach ($n in "old-a.log", "old-b.tmp", "old-c.dat") {
+  $p = "$work\old\$n"; [IO.File]::WriteAllBytes($p, [byte[]]::new(2MB + (Get-Random -Max 1000)))
+  $f = Get-Item $p; $f.CreationTime = $old; $f.LastWriteTime = $old; $f.LastAccessTime = $old
+}
+# made-up startup entry
+New-ItemProperty -Path $run -Name "PitStopTest-UI" -Value "`"$dummy`" --from-startup" -PropertyType String -Force | Out-Null
+# memory-hungry dummy app
+$d = Start-Process $dummy -ArgumentList "--heavy" -PassThru
+Start-Sleep 3
+
+$env:PITSTOP_DATA_DIR = "$work\data"; $env:PITSTOP_SHOTS = $shots; $env:PITSTOP_TEST_JS = Join-Path $PSScriptRoot "ui-test.js"
+$p = Start-Process $exe -PassThru
+if (-not $p.WaitForExit(240000)) { "PitStop test timed out"; $p | Stop-Process }
+Remove-Item Env:PITSTOP_DATA_DIR, Env:PITSTOP_SHOTS, Env:PITSTOP_TEST_JS
+
+"--- test log ---"; Get-Content "$shots\test-log.txt" -ErrorAction SilentlyContinue
+"--- checks on the real PC ---"
+"Test files back in place: " + (@(Get-ChildItem "$work\old" -File).Count -eq 3)
+$sw = (Get-ItemProperty $approved -ErrorAction SilentlyContinue)."PitStopTest-UI"
+"Test startup entry switched back on: " + (($null -eq $sw) -or (($sw[0] -band 1) -eq 0))
+"Dummy app reopened by Back to normal: " + [bool](Get-Process PitStopDummy -ErrorAction SilentlyContinue)
+
+# tidy up everything the test made
+Get-Process PitStopDummy -ErrorAction SilentlyContinue | Stop-Process
+Remove-ItemProperty -Path $run -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path $approved -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
+Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+"Tidied up."

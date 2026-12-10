@@ -24,6 +24,7 @@ public sealed class MainForm : Form
     readonly ToolStripMenuItem _warnItem;
     readonly CancellationTokenSource _stop = new();
     readonly PeriodicTimer _timer = new(OpenInterval);
+    readonly Bridge _bridge;
     AppSettings _settings = AppSettings.Load();
 
     WebView2? _web;
@@ -43,6 +44,8 @@ public sealed class MainForm : Form
         if (startHidden) _timer.Period = ClockInterval;
 
         _hogs = new HogWatch(_settings.ToLimits()) { Enabled = _settings.WarningsOn };
+        _bridge = new Bridge(() => _settings, ApplySettings, PostToPage, () => IsHandleCreated ? Handle : 0,
+            f => IsHandleCreated ? (string?)Invoke(() => f()) : null);
 
         _warnItem = new ToolStripMenuItem("Warn me when an app hogs the PC") { Checked = _settings.WarningsOn, CheckOnClick = true };
         _warnItem.CheckedChanged += (_, _) => SetWarnings(_warnItem.Checked);
@@ -136,9 +139,24 @@ public sealed class MainForm : Form
 
     void SetWarnings(bool on)
     {
-        _hogs.Enabled = on;
-        _settings = _settings with { WarningsOn = on };
+        if (_settings.WarningsOn == on) return;
+        ApplySettings(_settings with { WarningsOn = on });
+    }
+
+    /// <summary>New settings from the Settings page or the clock menu: save them and use them straight away.</summary>
+    void ApplySettings(AppSettings s)
+    {
+        _settings = s;
+        _hogs.Enabled = s.WarningsOn;
+        _hogs.Limits = s.ToLimits();
         TrySave();
+        if (IsHandleCreated) BeginInvoke(() => { if (_warnItem.Checked != s.WarningsOn) _warnItem.Checked = s.WarningsOn; });
+    }
+
+    void PostToPage(string json)
+    {
+        if (!IsHandleCreated) return;
+        try { BeginInvoke(() => { if (_pageReady) _web?.CoreWebView2?.PostWebMessageAsJson(json); }); } catch (InvalidOperationException) { }
     }
 
     void TrySave() { try { _settings.Save(); } catch { /* settings are nice-to-have; never crash over them */ } }
@@ -174,6 +192,29 @@ public sealed class MainForm : Form
 #endif
         cw.SetVirtualHostNameToFolderMapping("app.pitstop", Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.DenyCors);
         cw.NavigationCompleted += (_, _) => _pageReady = true;
+        cw.WebMessageReceived += (_, e) => _bridge.Handle(e.WebMessageAsJson);
+#if DEBUG
+        // Developer-only test driver: runs a script that clicks through the screens and asks for page screenshots.
+        if (Environment.GetEnvironmentVariable("PITSTOP_TEST_JS") is { Length: > 0 } testJs && File.Exists(testJs))
+        {
+            cw.NavigationCompleted += async (_, _) => await cw.ExecuteScriptAsync(File.ReadAllText(testJs));
+            cw.WebMessageReceived += async (_, e) =>
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
+                var t = doc.RootElement.GetProperty("type").GetString();
+                if (t == "test.shot")
+                {
+                    var dir = Environment.GetEnvironmentVariable("PITSTOP_SHOTS") ?? AppSettings.Folder;
+                    Directory.CreateDirectory(dir);
+                    await using (var fs = File.Create(Path.Combine(dir, doc.RootElement.GetProperty("name").GetString() + ".png")))
+                        await cw.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, fs);
+                    cw.PostWebMessageAsJson("{\"type\":\"test.shotDone\"}");
+                }
+                else if (t == "test.log") File.AppendAllText(Path.Combine(Environment.GetEnvironmentVariable("PITSTOP_SHOTS") ?? AppSettings.Folder, "test-log.txt"), doc.RootElement.GetProperty("text").GetString() + Environment.NewLine);
+                else if (t == "test.quit") Quit();
+            };
+        }
+#endif
         cw.Navigate("https://app.pitstop/index.html");
     }
 

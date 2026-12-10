@@ -11,10 +11,18 @@ public sealed record AppSettings
     public double Minutes { get; init; } = 3;
     public double CooldownMinutes { get; init; } = 30;
     public bool ClockTipShown { get; init; }
+    public List<string> GameModeTicked { get; init; } = [];
+    public List<string> GameModeUnticked { get; init; } = [];
+    public bool GameModeForce { get; init; }
+    public int DownloadsAgeDays { get; init; } = 90;
+    /// <summary>Folders to look for duplicates in; empty = Downloads + Desktop.</summary>
+    public List<string> DuplicateFolders { get; init; } = [];
 
     public HogLimits ToLimits() => new(CpuLimit, MemoryLimit, Minutes, CooldownMinutes);
 
-    public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PitStop");
+    /// <summary>%LOCALAPPDATA%\PitStop, or PITSTOP_DATA_DIR (used by PitStop's own tests so they never touch the real history).</summary>
+    public static string Folder => Environment.GetEnvironmentVariable("PITSTOP_DATA_DIR") is { Length: > 0 } d ? d
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PitStop");
     static string FilePath => Path.Combine(Folder, "settings.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
