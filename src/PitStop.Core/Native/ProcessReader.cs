@@ -16,7 +16,7 @@ public static unsafe class ProcessReader
 
     // SYSTEM_PROCESS_INFORMATION field offsets on 64-bit Windows (stable since Windows 7).
     const int OffNext = 0, OffPrivateWs = 8, OffCreateTime = 32, OffUserTime = 40, OffKernelTime = 48,
-              OffImageName = 56, OffPid = 80, OffReadXfer = 232, OffWriteXfer = 240, OffOtherXfer = 248;
+              OffImageName = 56, OffPid = 80, OffParent = 88, OffSession = 100, OffReadXfer = 232, OffWriteXfer = 240, OffOtherXfer = 248;
 
     static int _bufferSize = 512 * 1024;
 
@@ -53,7 +53,11 @@ public static unsafe class ProcessReader
                 string name = namePtr != null && nameLen > 0 ? new string(namePtr, 0, nameLen / 2) : "System";
                 long cpu = *(long*)(p + OffUserTime) + *(long*)(p + OffKernelTime);
                 long io = *(long*)(p + OffReadXfer) + *(long*)(p + OffWriteXfer) + *(long*)(p + OffOtherXfer);
-                list.Add(new ProcSample(pid, name, *(long*)(p + OffCreateTime), cpu, *(long*)(p + OffPrivateWs), io));
+                list.Add(new ProcSample(pid, name, *(long*)(p + OffCreateTime), cpu, *(long*)(p + OffPrivateWs), io)
+                {
+                    ParentPid = (int)*(nint*)(p + OffParent),
+                    SessionId = (int)*(uint*)(p + OffSession),
+                });
             }
             uint next = *(uint*)(p + OffNext);
             if (next == 0) break;

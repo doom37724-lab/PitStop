@@ -5,5 +5,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PitStop.Core.Tests/PitStop.Core.Tests.csproj" />
+    <Project Path="tests/PitStopDummy/PitStopDummy.csproj" />
   </Folder>
 </Solution>

@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PitStop.Core\PitStop.Core.csproj" />
+    <ProjectReference Include="..\PitStopDummy\PitStopDummy.csproj" />
   </ItemGroup>
 
 </Project>
