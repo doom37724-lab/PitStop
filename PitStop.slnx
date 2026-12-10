@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PitStop.App/PitStop.App.csproj" />
+    <Project Path="src/PitStop.Core/PitStop.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PitStop.Core.Tests/PitStop.Core.Tests.csproj" />
+  </Folder>
+</Solution>
