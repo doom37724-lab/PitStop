@@ -44,11 +44,13 @@ public sealed class Cleanup(History history) : IUndoer
         }
 
         progress?.Report((30, "Looking at your Downloads folder…"));
-        foreach (var file in Files(f.Downloads, ct))
+        var downloadsTop = Path.GetFullPath(f.Downloads).TrimEnd('\\');
+        foreach (var file in UserFiles(f.Downloads, ct))
         {
             var downloaded = file.CreationTime < file.LastWriteTime ? file.CreationTime : file.LastWriteTime;
             var age = now - downloaded;
-            if (InstallerExt.Contains(file.Extension, StringComparer.OrdinalIgnoreCase))
+            bool topLevel = string.Equals(file.DirectoryName?.TrimEnd('\\'), downloadsTop, StringComparison.OrdinalIgnoreCase);
+            if (topLevel && InstallerExt.Contains(file.Extension, StringComparer.OrdinalIgnoreCase))
                 items.Add(new(file.FullName, Installers, file.Length, $"Installer, downloaded {Days(age)} ago", Cloud(file), null));
             else if (age.TotalDays >= downloadsOlderThanDays)
                 items.Add(new(file.FullName, OldDownloads, file.Length, $"Downloaded {Days(age)} ago", Cloud(file), null));
@@ -62,7 +64,7 @@ public sealed class Cleanup(History history) : IUndoer
 
     IEnumerable<CleanupItem> FindDuplicates(IReadOnlyList<string> folders, IProgress<(int, string)>? progress, CancellationToken ct)
     {
-        var files = folders.Where(Directory.Exists).SelectMany(d => Files(d, ct))
+        var files = folders.Where(Directory.Exists).SelectMany(d => UserFiles(d, ct))
             .Where(fi => fi.Length >= MinDuplicateSize && !IsCloudOnly(fi))   // never open online-only cloud files (it would download them)
             .DistinctBy(fi => fi.FullName, StringComparer.OrdinalIgnoreCase)
             .GroupBy(fi => fi.Length).Where(g => g.Count() > 1).ToList();
@@ -71,13 +73,28 @@ public sealed class Cleanup(History history) : IUndoer
         {
             ct.ThrowIfCancellationRequested();
             progress?.Report((55 + 44 * done++ / Math.Max(1, files.Count), $"Comparing files ({done} of {files.Count} groups)…"));
-            foreach (var same in sameSize.GroupBy(Hash).Where(g => g.Key is not null && g.Count() > 1))
+            // quick check first (start + end of the file), full read only for files that still look the same
+            var maybe = sameSize.GroupBy(QuickHash).Where(g => g.Key is not null && g.Count() > 1).SelectMany(g => g);
+            foreach (var same in maybe.GroupBy(Hash).Where(g => g.Key is not null && g.Count() > 1))
             {
                 var keep = same.OrderBy(fi => fi.CreationTime).First();   // keep the oldest copy
                 foreach (var dup in same.Where(fi => fi != keep))
                     yield return new(dup.FullName, Duplicates, dup.Length, $"Same as {keep.Name} in {ShortDir(keep.DirectoryName)}", Cloud(dup), keep.FullName);
             }
         }
+    }
+
+    static string? QuickHash(FileInfo fi)
+    {
+        try
+        {
+            using var s = fi.OpenRead();
+            var buf = new byte[128 * 1024];
+            int n = s.ReadAtLeast(buf.AsSpan(0, 64 * 1024), 64 * 1024, throwOnEndOfStream: false);
+            if (fi.Length > 128 * 1024) { s.Seek(-64 * 1024, SeekOrigin.End); n += s.ReadAtLeast(buf.AsSpan(n, 64 * 1024), 64 * 1024, false); }
+            return Convert.ToHexString(SHA256.HashData(buf.AsSpan(0, n)));
+        }
+        catch { return null; }
     }
 
     static string? Hash(FileInfo fi)
@@ -131,6 +148,35 @@ public sealed class Cleanup(History history) : IUndoer
                 yield return fi;
             }
     }
+
+    /// <summary>
+    /// Files that belong to the owner, skipping any folder that holds a program or game (it has .exe/.dll files —
+    /// games ship duplicate files on purpose and removing them breaks the game) and hidden folders.
+    /// Files sitting directly in the starting folder are always included.
+    /// </summary>
+    static IEnumerable<FileInfo> UserFiles(string root, CancellationToken ct)
+    {
+        if (!Directory.Exists(root)) yield break;
+        var opts = new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint };
+        var stack = new Stack<(DirectoryInfo dir, bool isRoot)>();
+        stack.Push((new DirectoryInfo(root), true));
+        while (stack.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (dir, isRoot) = stack.Pop();
+            List<FileInfo> files; List<DirectoryInfo> subs;
+            try { files = dir.EnumerateFiles("*", opts).ToList(); subs = dir.EnumerateDirectories("*", opts).ToList(); }
+            catch { continue; }
+            if (!isRoot && files.Any(fi => ProgramExt.Contains(fi.Extension, StringComparer.OrdinalIgnoreCase))) continue; // a program/game folder: hands off
+            foreach (var fi in files) yield return fi;
+            foreach (var sub in subs)
+                if (!sub.Name.StartsWith('.') && (sub.Attributes & FileAttributes.Hidden) == 0 && !SkipFolderNames.Contains(sub.Name))
+                    stack.Push((sub, false));
+        }
+    }
+
+    static readonly string[] ProgramExt = [".exe", ".dll", ".pak", ".sys"];
+    static readonly HashSet<string> SkipFolderNames = new(StringComparer.OrdinalIgnoreCase) { "node_modules", "steamapps", "Games", "Program Files", "AppData" };
 
     static DateTime Newest(FileInfo f) => new[] { f.LastWriteTime, f.CreationTime, f.LastAccessTime }.Max();
 

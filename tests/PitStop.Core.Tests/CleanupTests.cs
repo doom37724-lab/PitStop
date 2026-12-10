@@ -43,6 +43,23 @@ public class CleanupTests : IDisposable
     }
 
     [Fact]
+    public void Program_and_game_folders_are_never_offered()
+    {
+        var game = Path.Combine(Down, "SomeGame", "textures");
+        Directory.CreateDirectory(game);
+        Make(Path.Combine(Down, "SomeGame"), "game.exe", 10, 400);
+        Make(game, "rock.dds", 2 * 1024 * 1024, 400, fill: 3);
+        Make(game, "rock-copy.dds", 2 * 1024 * 1024, 400, fill: 3);
+        var hidden = Path.Combine(Down, ".cache"); Directory.CreateDirectory(hidden);
+        Make(hidden, "x.bin", 10, 400);
+        var loose = Path.Combine(Down, "Holiday"); Directory.CreateDirectory(loose);
+        Make(loose, "old-note.txt", 10, 400);
+
+        var items = new Cleanup(new History(Path.Combine(_root, "h.json"))).Scan(new CleanupFolders(Temp, Down, [Down]), 90);
+        Assert.Equal(["old-note.txt"], items.Select(i => Path.GetFileName(i.Path)));
+    }
+
+    [Fact]
     public void Recycle_then_undo_puts_the_exact_files_back()
     {
         var a = Make(Down, "a.txt", 1234, 200, fill: 42);
