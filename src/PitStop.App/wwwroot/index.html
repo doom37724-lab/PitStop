@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PitStop</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <aside class="side">
+    <div class="brand">
+      <div class="word">Pit<span>Stop</span></div>
+      <div class="tag">Quick pit stop for your PC</div>
+    </div>
+    <nav>
+      <a class="nav on"><svg viewBox="0 0 24 24"><path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/></svg>Overview</a>
+      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>Game mode<i>Soon</i></a>
+      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg>Startup<i>Soon</i></a>
+      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M14 4l-4 9"/><path d="M6 13h9l2 7H4z"/></svg>Cleanup<i>Soon</i></a>
+      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/></svg>History<i>Soon</i></a>
+      <a class="nav off"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings<i>Soon</i></a>
+    </nav>
+    <div class="promise">
+      <b>PitStop only looks.</b>
+      Nothing on this PC is changed unless you pick it, and every change can be undone.
+    </div>
+  </aside>
+
+  <main>
+    <header>
+      <div>
+        <h1>Overview</h1>
+        <p class="sub">What your PC is busy with right now</p>
+      </div>
+      <div class="live"><span class="dot"></span><span id="liveText">Live · updates every second</span></div>
+    </header>
+
+    <section class="gauges">
+      <div class="gauge" data-k="cpu"><svg viewBox="0 0 200 172"></svg>
+        <div class="read"><div class="num"><b>–</b><small>%</small></div><div class="lab">CPU</div></div><div class="hint">all cores together</div></div>
+      <div class="gauge" data-k="mem"><svg viewBox="0 0 200 172"></svg>
+        <div class="read"><div class="num"><b>–</b><small>%</small></div><div class="lab">Memory</div></div><div class="hint" id="memText">&nbsp;</div></div>
+      <div class="gauge" data-k="disk"><svg viewBox="0 0 200 172"></svg>
+        <div class="read"><div class="num"><b>–</b><small>%</small></div><div class="lab">Disk</div></div><div class="hint">busiest drive, time active</div></div>
+      <div class="gauge" data-k="gpu"><svg viewBox="0 0 200 172"></svg>
+        <div class="read"><div class="num"><b>–</b><small>%</small></div><div class="lab">Graphics card</div></div><div class="hint">busiest part of the card</div></div>
+    </section>
+
+    <section class="grid">
+      <div class="card now">
+        <h2>What's using your PC right now</h2>
+        <ul id="headlines"></ul>
+        <p class="foot" id="counts">&nbsp;</p>
+      </div>
+      <div class="card top">
+        <div class="tophead">
+          <h2>Top programs</h2>
+          <div class="tabs" id="tabs">
+            <button data-t="cpu" class="on">CPU</button><button data-t="memory">Memory</button><button data-t="disk">Disk</button><button data-t="gpu">Graphics</button>
+          </div>
+        </div>
+        <ol id="list"></ol>
+        <p class="foot" id="listNote">&nbsp;</p>
+      </div>
+    </section>
+  </main>
+
+  <div class="analyze" id="analyze">
+    <div class="aring">
+      <svg viewBox="0 0 120 120"><circle class="t" cx="60" cy="60" r="52"/><circle class="v" id="aval" cx="60" cy="60" r="52" pathLength="100"/></svg>
+      <div class="apct" id="apct">0%</div>
+    </div>
+    <div class="atitle">Analyzing your PC</div>
+    <div class="astep" id="astep">Reading running programs…</div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
