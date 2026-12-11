@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <!-- PitStop's page can ask for changes, so it only ever runs its own files: no outside scripts, frames or connections. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>PitStop</title>
   <link rel="stylesheet" href="app.css">
 </head>
@@ -25,7 +27,7 @@
     </nav>
     <div class="promise">
       <b>You're in control.</b>
-      Nothing on this PC changes unless you pick it, and every change can be undone in History.
+      Nothing on this PC changes unless you pick it, and every change can be undone in History, except removing an app or Windows leftovers (PitStop says so before you do those).
     </div>
   </aside>
 
@@ -109,13 +111,13 @@
   </main>
 
   <div class="modal" id="modal" hidden>
-    <div class="box">
+    <div class="box" role="dialog" aria-modal="true" aria-labelledby="mTitle" aria-describedby="mBody">
       <h3 id="mTitle"></h3>
       <div id="mBody"></div>
       <div class="actions"><button class="btn ghost" id="mNo">Cancel</button><button class="btn" id="mYes">Go ahead</button></div>
     </div>
   </div>
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <div class="analyze" id="analyze">
     <div class="aring">

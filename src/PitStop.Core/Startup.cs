@@ -154,8 +154,11 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     /// so the elevated helper can't be misused to change other parts of the system.
     /// </summary>
     public static bool IsAllowedAdminWrite(RegWrite w) =>
-        w.Machine && w.Key.StartsWith(Approved, StringComparison.OrdinalIgnoreCase) && !w.Key.Contains("..") &&
-        (w.Bytes is null || w.Bytes.Length == 12);
+        w.Machine && AdminKeys.Contains(w.Key, StringComparer.OrdinalIgnoreCase) && !string.IsNullOrEmpty(w.Name) &&
+        (w.Bytes is null || w.Bytes.Length == 12); // any 12-byte switch: undo puts back whatever was there before
+
+    /// <summary>The only keys the admin helper may write: the all-users on/off switches Task Manager uses.</summary>
+    static readonly string[] AdminKeys = [Approved + "Run", Approved + "Run32", Approved + "StartupFolder"];
 
     /// <summary>Apply registry writes in this process (used for your own account, and by the admin helper).</summary>
     public static (bool ok, string? error) Apply(List<RegWrite> writes)

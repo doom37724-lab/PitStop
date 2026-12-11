@@ -11,7 +11,7 @@ namespace PitStop.App;
 /// - Window open: reads the PC once a second and shows it in a WebView2 page (wwwroot/).
 /// - Window closed with X: PitStop keeps running by the clock, does a cheap reading every 5 seconds
 ///   and warns when one program hogs the CPU or memory. The WebView is released to save memory.
-/// Everything here is read-only: PitStop changes nothing on the PC.
+/// Reading the PC is look-only. Changes are only made from the page, after the owner picked them, through the Bridge.
 /// </summary>
 public sealed class MainForm : Form
 {
@@ -26,6 +26,7 @@ public sealed class MainForm : Form
     readonly PeriodicTimer _timer = new(OpenInterval);
     readonly Bridge _bridge;
     AppSettings _settings = AppSettings.Load();
+    readonly object _settingsLock = new();
 
     WebView2? _web;
     volatile bool _pageReady, _showing;
@@ -47,7 +48,7 @@ public sealed class MainForm : Form
         if (startHidden) _timer.Period = ClockInterval;
 
         _hogs = new HogWatch(_settings.ToLimits()) { Enabled = _settings.WarningsOn };
-        _bridge = new Bridge(() => _settings, ApplySettings, PostToPage, () => IsHandleCreated ? Handle : 0,
+        _bridge = new Bridge(() => _settings, UpdateSettings, PostToPage, () => IsHandleCreated ? Handle : 0,
             f => IsHandleCreated ? (string?)Invoke(() => f()) : null);
 
         _warnItem = new ToolStripMenuItem("Warn me when an app hogs the PC") { Checked = _settings.WarningsOn, CheckOnClick = true };
@@ -62,7 +63,18 @@ public sealed class MainForm : Form
         _tray.BalloonTipClicked += (_, _) => ShowFromClock();
         _tray.BalloonTipClosed += (_, _) => _pendingView = null;
 
-        Resize += (_, _) => _showing = Visible && WindowState != FormWindowState.Minimized;
+        Resize += (_, _) =>
+        {
+            _showing = Visible && WindowState != FormWindowState.Minimized;
+            // minimised: read as cheaply as by the clock, and let the page use less memory
+            if (Visible) _timer.Period = _showing ? OpenInterval : ClockInterval;
+            try
+            {
+                if (_web?.CoreWebView2 is { } cw)
+                    cw.MemoryUsageTargetLevel = _showing ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low;
+            }
+            catch { /* older WebView2 runtimes don't have this; it's only a memory hint */ }
+        };
         FormClosing += OnClosing;
     }
 
@@ -109,7 +121,7 @@ public sealed class MainForm : Form
     {
         if (_pendingView is not { } view || !_pageReady) return;
         _pendingView = null;
-        _web?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "goto", view }));
+        PostNow(JsonSerializer.Serialize(new { type = "goto", view }));
     }
 
     void HideToClock()
@@ -117,17 +129,22 @@ public sealed class MainForm : Form
         Hide();
         _showing = false;
         _timer.Period = ClockInterval;
-        // Let go of the web page and its helper processes: by the clock PitStop needs far less memory.
-        _pageReady = false;
-        if (_web is not null) { Controls.Remove(_web); _web.Dispose(); _web = null; }
+        // Let go of the web page and its helper processes, and of cached folder sizes: by the clock PitStop needs far less memory.
+        ReleaseWeb();
+        _bridge.ReleaseCaches();
 
         if (!_settings.ClockTipShown)
         {
             _tray.ShowBalloonTip(8000, "PitStop is still running by the clock",
                 "It will tell you if an app hogs your PC. Right-click its icon to turn warnings off or quit.", ToolTipIcon.None);
-            _settings = _settings with { ClockTipShown = true };
-            TrySave();
+            UpdateSettings(s => s with { ClockTipShown = true });
         }
+    }
+
+    void ReleaseWeb()
+    {
+        _pageReady = false;
+        if (_web is not null) { var w = _web; _web = null; Controls.Remove(w); w.Dispose(); }
     }
 
     void OnClosing(object? sender, FormClosingEventArgs e)
@@ -152,32 +169,63 @@ public sealed class MainForm : Form
     void SetWarnings(bool on)
     {
         if (_settings.WarningsOn == on) return;
-        ApplySettings(_settings with { WarningsOn = on });
+        UpdateSettings(s => s with { WarningsOn = on });
     }
 
-    /// <summary>New settings from the Settings page or the clock menu: save them and use them straight away.</summary>
-    void ApplySettings(AppSettings s)
+    /// <summary>
+    /// Change settings (from the Settings page, the clock menu or background work): one change at a time, so two changes
+    /// made at once can't lose each other. Saved and used straight away.
+    /// </summary>
+    AppSettings UpdateSettings(Func<AppSettings, AppSettings> change)
     {
-        _settings = s;
-        _hogs.Enabled = s.WarningsOn;
-        _hogs.Limits = s.ToLimits();
-        TrySave();
-        if (IsHandleCreated) BeginInvoke(() => { if (_warnItem.Checked != s.WarningsOn) _warnItem.Checked = s.WarningsOn; });
+        AppSettings s;
+        lock (_settingsLock)
+        {
+            s = change(_settings);
+            _settings = s;
+            _hogs.Enabled = s.WarningsOn;
+            _hogs.Limits = s.ToLimits();
+            TrySave(s);
+        }
+        if (IsHandleCreated) try { BeginInvoke(() => { if (_warnItem.Checked != s.WarningsOn) _warnItem.Checked = s.WarningsOn; }); } catch (InvalidOperationException) { }
+        return s;
     }
 
     void PostToPage(string json)
     {
         if (!IsHandleCreated) return;
-        try { BeginInvoke(() => { if (_pageReady) _web?.CoreWebView2?.PostWebMessageAsJson(json); }); } catch (InvalidOperationException) { }
+        try { BeginInvoke(() => PostNow(json)); } catch (InvalidOperationException) { }
     }
 
-    void TrySave() { try { _settings.Save(); } catch { /* settings are nice-to-have; never crash over them */ } }
+    /// <summary>On the window thread. The page's browser process can die (Windows update, low memory): never crash over a message.</summary>
+    void PostNow(string json)
+    {
+        if (!_pageReady) return;
+        try { _web?.CoreWebView2?.PostWebMessageAsJson(json); } catch (Exception ex) when (ex is InvalidOperationException or COMException or ObjectDisposedException) { }
+    }
+
+    static void TrySave(AppSettings s) { try { s.Save(); } catch { /* settings are nice-to-have; never crash over them */ } }
 
     // ---------- the page ----------
 
     async Task EnsureWebAsync()
     {
         if (_web is not null) return;
+        try { await StartWebAsync(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // e.g. the WebView2 folder is locked or damaged (StartWebAsync has already let go of the half-made page)
+            if (_showing)
+                MessageBox.Show(this, "PitStop couldn't open its window: " + ex.Message + "\n\nClose PitStop from its icon by the clock and open it again.",
+                    "PitStop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    /// <summary>Only PitStop's own page, from its own folder, may talk to PitStop.</summary>
+    const string PageOrigin = "https://app.pitstop/";
+
+    async Task StartWebAsync()
+    {
         try { CoreWebView2Environment.GetAvailableBrowserVersionString(); }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -191,8 +239,13 @@ public sealed class MainForm : Form
         var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Bg };
         _web = web;
         Controls.Add(web);
-        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(AppSettings.Folder, "WebView2"));
-        await web.EnsureCoreWebView2Async(env);
+        try
+        {
+            var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(AppSettings.Folder, "WebView2"));
+            await web.EnsureCoreWebView2Async(env);
+        }
+        catch when (_web != web) { return; } // hidden again while starting: that page is gone already, nothing went wrong
+        catch { ReleaseWeb(); throw; }
         if (_web != web) return; // hidden again while starting
         var cw = web.CoreWebView2;
         cw.Settings.AreDefaultContextMenusEnabled = false;
@@ -203,8 +256,20 @@ public sealed class MainForm : Form
         cw.Settings.AreBrowserAcceleratorKeysEnabled = false;
 #endif
         cw.SetVirtualHostNameToFolderMapping("app.pitstop", Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.DenyCors);
-        cw.NavigationCompleted += (_, _) => { _pageReady = true; GoToPendingView(); };
-        cw.WebMessageReceived += (_, e) => _bridge.Handle(e.WebMessageAsJson);
+        // PitStop's page can ask for changes, so nothing else may ever load in this window:
+        // no dropped files, no links to the web, no pop-up windows, and messages only from PitStop's own page.
+        web.AllowExternalDrop = false;
+        cw.NavigationStarting += (_, e) => { if (!e.Uri.StartsWith(PageOrigin, StringComparison.OrdinalIgnoreCase)) e.Cancel = true; };
+        cw.FrameNavigationStarting += (_, e) => { if (!e.Uri.StartsWith(PageOrigin, StringComparison.OrdinalIgnoreCase)) e.Cancel = true; };
+        cw.NewWindowRequested += (_, e) => e.Handled = true;
+        cw.NavigationCompleted += (_, e) => { if (e.IsSuccess) { _pageReady = true; GoToPendingView(); } };
+        cw.WebMessageReceived += (_, e) => { if (e.Source.StartsWith(PageOrigin, StringComparison.OrdinalIgnoreCase)) _bridge.Handle(e.WebMessageAsJson); };
+        // if the page's browser process dies, start a fresh page instead of leaving a blank or frozen window
+        cw.ProcessFailed += (_, e) =>
+        {
+            if (e.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)) return;
+            BeginInvoke(async () => { ReleaseWeb(); if (_showing) await EnsureWebAsync(); });
+        };
 #if DEBUG
         // Developer-only test driver: runs a script that clicks through the screens and asks for page screenshots.
         if (Environment.GetEnvironmentVariable("PITSTOP_TEST_JS") is { Length: > 0 } testJs && File.Exists(testJs))
@@ -245,7 +310,8 @@ public sealed class MainForm : Form
                 try
                 {
                     var snap = _sampler.Sample(full: showing);
-                    if (primed) { warnings = _hogs.Feed(snap, DateTime.Now); MaybeWeeklyCheck(snap); }
+                    // UTC: a clock change (daylight saving, time sync) must not stretch or shorten the 3 minutes
+                    if (primed) { warnings = _hogs.Feed(snap, DateTime.UtcNow); MaybeWeeklyCheck(snap); }
                     if (showing && _pageReady)
                         json = primed
                             ? JsonSerializer.Serialize(View.From(snap), View.Json)
@@ -262,7 +328,7 @@ public sealed class MainForm : Form
                 if (json is not null || warnings.Count > 0)
                     BeginInvoke(() =>
                     {
-                        if (json is not null && _pageReady) _web?.CoreWebView2?.PostWebMessageAsJson(json);
+                        if (json is not null) PostNow(json);
                         if (warnings.Count > 0) Warn(warnings);
                     });
             }
@@ -291,7 +357,7 @@ public sealed class MainForm : Form
             {
                 var (items, _) = _bridge.ScanOwnFiles(s, s.DownloadsAgeDays, null);
                 long total = items.Sum(i => i.Size);
-                ApplySettings(_settings with { LastWeeklyCheck = DateTime.Now });
+                UpdateSettings(x => x with { LastWeeklyCheck = DateTime.Now });
                 if (total >= 2L * 1024 * 1024 * 1024)
                     BeginInvoke(() =>
                     {

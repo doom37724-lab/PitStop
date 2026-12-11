@@ -1,4 +1,4 @@
-// PitStop page. It only shows what the C# side measured; it never changes anything.
+// PitStop page: the live view. It only shows what the C# side measured; changes are asked for by screens.js, after a confirm box.
 "use strict";
 
 const ICONS = {

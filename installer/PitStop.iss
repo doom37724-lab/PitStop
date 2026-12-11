@@ -2,7 +2,7 @@
 ; Installs just for the current user by default (no admin prompt); friends can pick "everyone" instead.
 
 #define AppName "PitStop"
-#define AppVersion "0.3.0"
+#define AppVersion "0.3.1"
 #define Src "..\publish\PitStop"
 
 [Setup]
@@ -11,7 +11,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=PitStop
-AppComments=Quick pit stop for your PC. Looks first, changes nothing until you pick it, and every change can be undone.
+AppComments=Quick pit stop for your PC. Looks first, changes nothing until you pick it, and every change can be undone except removing apps and Windows leftovers.
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -36,7 +36,8 @@ AppMutex=Local\PitStop.SingleInstance
 CloseApplications=yes
 
 [Tasks]
-Name: "startup"; Description: "Start PitStop with Windows (it waits quietly by the clock and warns you when an app hogs your PC)"
+; not ticked for you: adding itself to startup is the owner's choice (it can also be switched on later in Settings)
+Name: "startup"; Description: "Start PitStop with Windows (it waits quietly by the clock and warns you when an app hogs your PC)"; Flags: unchecked
 Name: "desktopicon"; Description: "Put a PitStop icon on the desktop"; Flags: unchecked
 
 [Files]
@@ -72,7 +73,8 @@ function InitializeSetup(): Boolean;
 begin
   Result := True;
   if not WebView2Installed() then
-    Result := MsgBox('PitStop needs Microsoft Edge WebView2, a free part of Windows that seems to be missing on this PC.' + #13#10#13#10 +
+    // SuppressibleMsgBox: a silent install (/SILENT /SUPPRESSMSGBOXES) carries on instead of waiting for a click
+    Result := SuppressibleMsgBox('PitStop needs Microsoft Edge WebView2, a free part of Windows that seems to be missing on this PC.' + #13#10#13#10 +
       'You can install PitStop now and add WebView2 afterwards from:' + #13#10 + 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' + #13#10#13#10 +
-      'Continue installing?', mbConfirmation, MB_YESNO) = IDYES;
+      'Continue installing?', mbConfirmation, MB_YESNO, IDYES) = IDYES;
 end;

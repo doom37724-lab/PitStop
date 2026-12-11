@@ -39,9 +39,15 @@ public sealed partial class InstalledApps(History history) : IUndoer
 
     /// <summary>Runtimes that are meant to be installed side by side: other apps need each version.</summary>
     static readonly string[] SideBySide = ["visual c++", "vcredist", ".net", "dotnet", "directx", "windows sdk", "windows software development kit",
-        "webview2", "visual studio", "msvc", "asp.net", "windows desktop runtime", "universal crt", "vs_", "microsoft update health", "python", "java", "node.js", "git"];
+        "webview2", "visual studio", "msvc", "asp.net", "windows desktop runtime", "universal crt", "vs_", "microsoft update health", "python", "java", "node.js",
+        // game and graphics runtimes that games install and quietly rely on
+        "openjdk", "temurin", "vulkan", "physx", "openal", "xna framework", "redistributable", " runtime"];
+    /// <summary>Short names matched as whole words only ("git" must not match "Digital").</summary>
+    static readonly string[] SideBySideWords = ["git", "jdk", "jre"];
 
-    public static bool IsSideBySide(string name) => SideBySide.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase));
+    public static bool IsSideBySide(string name) =>
+        SideBySide.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase))
+        || SideBySideWords.Any(w => Regex.IsMatch(name, $@"\b{w}\b", RegexOptions.IgnoreCase));
 
     public List<InstalledApp> List()
     {
@@ -263,9 +269,10 @@ public sealed partial class InstalledApps(History history) : IUndoer
     {
         cmd = cmd.Trim();
         string exe, args;
-        if (cmd.StartsWith('"')) { int end = cmd.IndexOf('"', 1); exe = cmd[1..end]; args = cmd[(end + 1)..].Trim(); }
+        if (cmd.StartsWith('"') && cmd.IndexOf('"', 1) is int end and > 0) { exe = cmd[1..end]; args = cmd[(end + 1)..].Trim(); }
         else
         {
+            cmd = cmd.TrimStart('"'); // a quote that never closes: read the rest as an unquoted command instead of failing
             int i = cmd.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
             if (i > 0) { exe = cmd[..(i + 4)]; args = cmd[(i + 4)..].Trim(); }
             else { int sp = cmd.IndexOf(' '); exe = sp < 0 ? cmd : cmd[..sp]; args = sp < 0 ? "" : cmd[(sp + 1)..].Trim(); }

@@ -92,7 +92,10 @@ public sealed class Cleanup(History history) : IUndoer
         progress?.Report((70, "Looking for duplicate files…"));
         var dups = FindDuplicates(candidates, progress, ct).ToList();
         var dupPaths = dups.Select(x => x.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        items.RemoveAll(i => i.Category == BigOld && dupPaths.Contains(i.Path));   // a big duplicate is shown once, as a duplicate
+        var keptPaths = dups.Select(x => x.DuplicateOf!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A duplicate is shown once, as a duplicate. The copy PitStop keeps is not offered anywhere else,
+        // so ticking two lists can never send both copies to the Recycle Bin.
+        items.RemoveAll(i => dupPaths.Contains(i.Path) || keptPaths.Contains(i.Path));
         items.AddRange(dups);
         progress?.Report((100, "Done"));
         return items;
@@ -141,7 +144,9 @@ public sealed class Cleanup(History history) : IUndoer
 
     // ---------- making the change ----------
 
-    sealed record Moved(List<BinEntry> Files);
+    sealed record Moved(List<BinEntry>? Files);
+    /// <summary>What <see cref="Recycle"/> records before it starts (so a crash midway can still be undone).</summary>
+    sealed record PlannedFiles(List<string>? Planned);
 
     /// <summary>Move the picked files to the Recycle Bin. Recorded first; afterwards the record lists exactly what moved.</summary>
     public (Change change, int moved, long bytes, List<(string path, string why)> skipped) Recycle(IReadOnlyCollection<string> paths, nint owner = 0)
@@ -161,6 +166,14 @@ public sealed class Cleanup(History history) : IUndoer
     public (bool ok, string note) Undo(Change c)
     {
         var files = History.Read<Moved>(c).Files;
+        if (files is null)
+        {
+            // PitStop stopped before it could note what moved: find the planned files in the Recycle Bin instead.
+            var planned = History.Read<PlannedFiles>(c).Planned ?? [];
+            var found = RecycleBin.FindInBin(planned.Where(p => !File.Exists(p)), c.When.ToUniversalTime().AddSeconds(-2));
+            files = found.Values.ToList();
+            if (files.Count == 0) return (true, "Nothing from this change was in the Recycle Bin, so there was nothing to put back.");
+        }
         var (n, problems) = RecycleBin.Restore(files);
         return problems.Count == 0
             ? (true, $"Put back {n} file{(n == 1 ? "" : "s")} where they were.")
@@ -175,19 +188,21 @@ public sealed class Cleanup(History history) : IUndoer
         var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint };
         IEnumerator<FileInfo> e;
         try { e = new DirectoryInfo(dir).EnumerateFiles("*", opts).GetEnumerator(); } catch { yield break; }
+        int failures = 0;
         using (e)
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
                 FileInfo? fi;
-                try { if (!e.MoveNext()) yield break; fi = e.Current; } catch { continue; }
+                try { if (!e.MoveNext()) yield break; fi = e.Current; failures = 0; }
+                catch { if (++failures >= 100) yield break; continue; } // a folder that keeps failing (e.g. it vanished): stop, don't spin
                 yield return fi;
             }
     }
 
     /// <summary>
     /// Files that belong to the owner, skipping any folder that holds a program or game (it has .exe/.dll files —
-    /// games ship duplicate files on purpose and removing them breaks the game) and hidden folders.
+    /// games ship duplicate files on purpose and removing them breaks the game), project folders and hidden folders.
     /// Files sitting directly in the starting folder are always included.
     /// </summary>
     static IEnumerable<FileInfo> UserFiles(string root, CancellationToken ct)
@@ -203,7 +218,7 @@ public sealed class Cleanup(History history) : IUndoer
             List<FileInfo> files; List<DirectoryInfo> subs;
             try { files = dir.EnumerateFiles("*", opts).ToList(); subs = dir.EnumerateDirectories("*", opts).ToList(); }
             catch { continue; }
-            if (!isRoot && files.Any(fi => ProgramExt.Contains(fi.Extension, StringComparer.OrdinalIgnoreCase))) continue; // a program/game folder: hands off
+            if (!isRoot && IsHandsOff(files, subs)) continue; // a program/game folder or a project folder (code, Obsidian vault): hands off
             foreach (var fi in files) yield return fi;
             foreach (var sub in subs)
                 if (!sub.Name.StartsWith('.') && (sub.Attributes & FileAttributes.Hidden) == 0 && !SkipFolderNames.Contains(sub.Name))

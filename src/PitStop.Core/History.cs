@@ -113,18 +113,27 @@ public sealed class History
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(_items, Json));
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(fs, _items, Json);
+            fs.Flush(flushToDisk: true); // on disk before it replaces the old file, so a power cut can't leave an empty history
+        }
         File.Move(tmp, _path, overwrite: true);
     }
 
     static List<Change> Load(string path)
     {
-        try { return File.Exists(path) ? JsonSerializer.Deserialize<List<Change>>(File.ReadAllText(path), Json) ?? [] : []; }
-        catch
+        if (!File.Exists(path)) return [];
+        // The file can be busy for a moment (an antivirus scan, a backup): try again before giving up on it,
+        // because giving up means the next save writes over the owner's undo list.
+        for (int attempt = 1; ; attempt++)
         {
-            // Keep a damaged history file aside instead of throwing the owner's undo list away.
-            try { File.Copy(path, path + ".damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss")); } catch { }
-            return [];
+            try { return JsonSerializer.Deserialize<List<Change>>(File.ReadAllText(path), Json) ?? []; }
+            catch (IOException) when (attempt < 5) { Thread.Sleep(200 * attempt); }
+            catch { break; }
         }
+        // Keep a damaged history file aside instead of throwing the owner's undo list away.
+        try { File.Copy(path, path + ".damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss")); } catch { }
+        return [];
     }
 }

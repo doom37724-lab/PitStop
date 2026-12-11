@@ -19,17 +19,29 @@ sealed class Bridge
     readonly InstalledApps _apps;
     readonly SystemCleanupRecord _system;
     readonly Func<AppSettings> _getSettings;
-    readonly Action<AppSettings> _setSettings;
+    readonly Func<Func<AppSettings, AppSettings>, AppSettings> _updateSettings;
     readonly Action<string> _post;
     readonly Func<nint> _owner;
     readonly Func<Func<string?>, string?> _onUi;
-    List<string> _lastSuggested = [];
+    volatile List<string> _lastSuggested = [];
     readonly StorageMap _storage = new();
-    CancellationTokenSource? _storageCts;
+    CancellationTokenSource? _storageCts, _scanCts;
 
-    public Bridge(Func<AppSettings> getSettings, Action<AppSettings> setSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi)
+    /// <summary>
+    /// What the last Cleanup scan offered, with each file's size and change time then. Only these files can be sent to the
+    /// Recycle Bin, and only while they're unchanged: the page can't ask for any other file.
+    /// </summary>
+    volatile Dictionary<string, ScannedFile>? _lastScan;
+    sealed record ScannedFile(long Size, DateTime WrittenUtc, string? DuplicateOf, long KeptSize);
+
+    /// <summary>Changes run one at a time (two at once could undo the same thing twice, or race on the history).</summary>
+    readonly SemaphoreSlim _changeGate = new(1, 1);
+    /// <summary>Uninstalls and Windows' cleaner can take minutes; they get their own "one at a time" so other changes aren't stuck behind them.</summary>
+    readonly SemaphoreSlim _removeGate = new(1, 1), _systemGate = new(1, 1);
+
+    public Bridge(Func<AppSettings> getSettings, Func<Func<AppSettings, AppSettings>, AppSettings> updateSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi)
     {
-        _getSettings = getSettings; _setSettings = setSettings; _post = post; _owner = owner; _onUi = onUi;
+        _getSettings = getSettings; _updateSettings = updateSettings; _post = post; _owner = owner; _onUi = onUi;
         _game = new GameMode(_history);
         _startup = new Startup(_history, RunAsAdmin);
         _cleanup = new Cleanup(_history);
@@ -40,22 +52,55 @@ sealed class Bridge
 
     void Send(string type, object payload)
     {
-        var dict = JsonSerializer.SerializeToElement(payload, View.Json).EnumerateObject().ToDictionary(p => p.Name, p => (object)p.Value);
-        dict["type"] = type;
-        _post(JsonSerializer.Serialize(dict, View.Json));
+        // one pass: write "type" first, then the payload's own fields (big lists aren't serialised twice)
+        using var buffer = new MemoryStream();
+        using (var w = new Utf8JsonWriter(buffer))
+        {
+            w.WriteStartObject();
+            w.WriteString("type", type);
+            foreach (var p in JsonSerializer.SerializeToElement(payload, View.Json).EnumerateObject())
+                if (p.Name != "type") p.WriteTo(w);
+            w.WriteEndObject();
+        }
+        _post(System.Text.Encoding.UTF8.GetString(buffer.ToArray()));
     }
 
     public void Handle(string json)
     {
         JsonElement m;
-        try { m = JsonDocument.Parse(json).RootElement; } catch { return; }
-        var type = m.TryGetProperty("type", out var t) ? t.GetString() : null;
+        try { using var doc = JsonDocument.Parse(json); m = doc.RootElement.Clone(); } catch { return; }
+        if (m.ValueKind != JsonValueKind.Object || !m.TryGetProperty("type", out var t) || t.ValueKind != JsonValueKind.String) return;
+        var type = t.GetString();
         _ = Task.Run(() =>
         {
             try { Dispatch(type, m); }
-            catch (Exception ex) { Send("error", new { text = "Something went wrong: " + ex.Message }); }
+            // "op" tells the page which request failed, so it can stop its spinner for that one
+            catch (Exception ex) { Send("error", new { text = "Something went wrong: " + ex.Message, op = type }); }
         });
     }
+
+    /// <summary>Run a change with nothing else changing at the same time.</summary>
+    void OneAtATime(SemaphoreSlim gate, Action change, string? busyText = null, string? op = null)
+    {
+        if (busyText is not null)
+        {
+            if (!gate.Wait(0)) { Send("error", new { text = busyText, op }); return; }
+        }
+        else gate.Wait();
+        try { change(); } finally { gate.Release(); }
+    }
+
+    /// <summary>Lets go of cached folder sizes and the last scan (when the window closes to the clock).</summary>
+    public void ReleaseCaches()
+    {
+        Interlocked.Exchange(ref _storageCts, null)?.Cancel();
+        Interlocked.Exchange(ref _scanCts, null)?.Cancel();
+        _storage.Forget();
+        _lastScan = null;
+    }
+
+    static bool Bool(JsonElement m, string name, bool def = false) =>
+        m.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : def;
 
     static List<string> Strings(JsonElement m, string name) =>
         m.TryGetProperty(name, out var a) && a.ValueKind == JsonValueKind.Array ? a.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s != "").ToList() : [];
@@ -71,30 +116,38 @@ sealed class Bridge
                 var active = _game.Active();
                 var apps = active is null ? _game.Suggest(s.GameModeTicked.ToHashSet(StringComparer.OrdinalIgnoreCase), s.GameModeUnticked.ToHashSet(StringComparer.OrdinalIgnoreCase)) : [];
                 _lastSuggested = apps.Select(a => a.Key).ToList();
-                Send("gm.state", new { active = ChangeView(active), apps, force = s.GameModeForce });
+                // "force" is never remembered: it can lose unsaved work, so it starts unticked every time
+                Send("gm.state", new { active = ChangeView(active), apps, force = false });
                 break;
             }
             case "gm.start":
             {
                 var keys = Strings(m, "keys");
-                bool force = m.TryGetProperty("force", out var f) && f.GetBoolean();
-                var s = _getSettings();
+                bool force = Bool(m, "force");
+                var suggested = _lastSuggested;
                 // remember the owner's picks for next time
-                var ticked = s.GameModeTicked.Except(_lastSuggested, StringComparer.OrdinalIgnoreCase).Concat(keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                var unticked = s.GameModeUnticked.Except(keys, StringComparer.OrdinalIgnoreCase)
-                    .Concat(_lastSuggested.Except(keys, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                _setSettings(s with { GameModeTicked = ticked, GameModeUnticked = unticked, GameModeForce = force });
-                var (change, outcomes) = _game.Start(keys, force);
-                Send("gm.done", new { outcomes, active = ChangeView(_game.Active()), change = ChangeView(change) });
+                _updateSettings(s =>
+                {
+                    var ticked = s.GameModeTicked.Except(suggested, StringComparer.OrdinalIgnoreCase).Concat(keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    var unticked = s.GameModeUnticked.Except(keys, StringComparer.OrdinalIgnoreCase)
+                        .Concat(suggested.Except(keys, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    return s with { GameModeTicked = ticked, GameModeUnticked = unticked };
+                });
+                OneAtATime(_changeGate, () =>
+                {
+                    var (change, outcomes) = _game.Start(keys, force);
+                    Send("gm.done", new { outcomes, active = ChangeView(_game.Active()), change = ChangeView(change) });
+                });
                 break;
             }
             case "gm.stop":
-            {
-                var active = _game.Active();
-                var (ok, note) = active is null ? (true, "Game mode wasn't on.") : _history.Undo(active.Id);
-                Send("gm.stopped", new { ok, note });
+                OneAtATime(_changeGate, () =>
+                {
+                    var active = _game.Active();
+                    var (ok, note) = active is null ? (true, "Game mode wasn't on.") : _history.Undo(active.Id);
+                    Send("gm.stopped", new { ok, note });
+                });
                 break;
-            }
 
             // ---------- startup ----------
             case "st.load":
@@ -103,9 +156,12 @@ sealed class Bridge
             case "st.set":
             {
                 var ids = Strings(m, "ids");
-                bool on = m.TryGetProperty("on", out var o) && o.GetBoolean();
-                var (change, problems) = on ? _startup.TurnOn(ids) : _startup.TurnOff(ids);
-                Send("st.done", new { change = ChangeView(change), problems, items = _startup.List() });
+                bool on = Bool(m, "on");
+                OneAtATime(_changeGate, () =>
+                {
+                    var (change, problems) = on ? _startup.TurnOn(ids) : _startup.TurnOff(ids);
+                    Send("st.done", new { change = ChangeView(change), problems, items = _startup.List() });
+                });
                 break;
             }
 
@@ -113,18 +169,50 @@ sealed class Bridge
             case "cl.scan":
             {
                 var s = _getSettings();
-                int days = m.TryGetProperty("days", out var d) && d.TryGetInt32(out var dd) ? dd : s.DownloadsAgeDays;
-                if (days != s.DownloadsAgeDays) _setSettings(s = s with { DownloadsAgeDays = days });
-                var progress = new ThrottledProgress(p => Send("cl.progress", new { pct = p.pct, text = p.text }));
-                var (items, folders) = ScanOwnFiles(s, days, progress);
-                Send("cl.list", new { items, folders = folders.DuplicateFolders, days, downloads = folders.Downloads, drives = folders.Drives });
+                int days = m.TryGetProperty("days", out var d) && d.TryGetInt32(out var dd) ? Math.Clamp(dd, 7, 3650) : s.DownloadsAgeDays;
+                if (days != s.DownloadsAgeDays) s = _updateSettings(x => x with { DownloadsAgeDays = days });
+                // a new scan replaces one still running ("Look again" clicked twice)
+                var cts = new CancellationTokenSource();
+                Interlocked.Exchange(ref _scanCts, cts)?.Cancel();
+                var progress = new ThrottledProgress(p => { if (!cts.IsCancellationRequested) Send("cl.progress", new { pct = p.pct, text = p.text }); });
+                try
+                {
+                    var (items, folders) = ScanOwnFiles(s, days, progress, cts.Token);
+                    _lastScan = items.GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
+                        .ToDictionary(i => i.Path, i => new ScannedFile(i.Size, WrittenUtc(i.Path), i.DuplicateOf, i.DuplicateOf is null ? 0 : SizeOf(i.DuplicateOf)), StringComparer.OrdinalIgnoreCase);
+                    Send("cl.list", new { items, folders = folders.DuplicateFolders, days, downloads = folders.Downloads, drives = folders.Drives });
+                }
+                catch (OperationCanceledException) { }
+                finally { Interlocked.CompareExchange(ref _scanCts, null, cts); } // not disposed: another caller may still cancel it, and it holds no timer
                 break;
             }
             case "cl.recycle":
             {
-                var paths = Strings(m, "paths");
-                var (change, moved, bytes, skipped) = _cleanup.Recycle(paths, _owner());
-                Send("cl.done", new { change = ChangeView(change), moved, size = Explain.Bytes(bytes), skipped = skipped.Select(x => new { path = x.path, why = x.why }) });
+                var asked = Strings(m, "paths");
+                OneAtATime(_changeGate, () =>
+                {
+                    // Only files the last scan offered, and only if they haven't changed since (no longer old, no longer a duplicate...).
+                    var scan = _lastScan;
+                    var allowed = new List<string>();
+                    var refused = new List<(string path, string why)>();
+                    foreach (var p in asked.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (scan is null || !scan.TryGetValue(p, out var was)) refused.Add((p, "It wasn't in PitStop's last look, so PitStop left it alone."));
+                        else if (!File.Exists(p)) refused.Add((p, "It's already gone."));
+                        else if (SizeOf(p) != was.Size || WrittenUtc(p) != was.WrittenUtc) refused.Add((p, "It changed since PitStop looked, so PitStop left it alone. Look again to see it as it is now."));
+                        else if (was.DuplicateOf is { } keep && (!File.Exists(keep) || SizeOf(keep) != was.KeptSize))
+                            refused.Add((p, "The copy PitStop was keeping has changed or gone, so this one stays."));
+                        else allowed.Add(p);
+                    }
+                    if (allowed.Count == 0)
+                    {
+                        Send("cl.done", new { change = (object?)null, moved = 0, size = Explain.Bytes(0), skipped = refused.Select(x => new { x.path, x.why }) });
+                        return;
+                    }
+                    var (change, moved, bytes, skipped) = _cleanup.Recycle(allowed, _owner());
+                    if (moved > 0) _storage.Forget();
+                    Send("cl.done", new { change = ChangeView(change), moved, size = Explain.Bytes(bytes), skipped = skipped.Concat(refused).Select(x => new { path = x.path, why = x.why }) });
+                });
                 break;
             }
             case "cl.addFolder":
@@ -134,21 +222,26 @@ sealed class Bridge
                     using var dlg = new FolderBrowserDialog { Description = "Pick a folder to look for duplicate files in", UseDescriptionForTitle = true };
                     return dlg.ShowDialog() == DialogResult.OK ? dlg.SelectedPath : null;
                 });
-                var s = _getSettings();
-                var list = (s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : CleanupFolders.Default().DuplicateFolders.ToList()).ToList();
-                if (picked is not null && !list.Contains(picked, StringComparer.OrdinalIgnoreCase)) list.Add(picked);
-                _setSettings(s with { DuplicateFolders = list });
-                Send("cl.folders", new { folders = list });
+                List<string> Current(AppSettings s) => (s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : CleanupFolders.Default().DuplicateFolders.ToList()).ToList();
+                if (picked is null) { Send("cl.folders", new { folders = Current(_getSettings()) }); break; } // cancelled: change nothing
+                var saved = _updateSettings(s =>
+                {
+                    var list = Current(s);
+                    if (!list.Contains(picked, StringComparer.OrdinalIgnoreCase)) list.Add(picked);
+                    return s with { DuplicateFolders = list };
+                });
+                Send("cl.folders", new { folders = saved.DuplicateFolders });
                 break;
             }
             case "cl.removeFolder":
             {
-                var s = _getSettings();
-                var rm = m.TryGetProperty("folder", out var fo) ? fo.GetString() : null;
-                var list = (s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : CleanupFolders.Default().DuplicateFolders.ToList())
-                    .Where(x => !string.Equals(x, rm, StringComparison.OrdinalIgnoreCase)).ToList();
-                _setSettings(s with { DuplicateFolders = list });
-                Send("cl.folders", new { folders = list });
+                var rm = m.TryGetProperty("folder", out var fo) && fo.ValueKind == JsonValueKind.String ? fo.GetString() : null;
+                var saved = _updateSettings(s => s with
+                {
+                    DuplicateFolders = (s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : CleanupFolders.Default().DuplicateFolders.ToList())
+                        .Where(x => !string.Equals(x, rm, StringComparison.OrdinalIgnoreCase)).ToList(),
+                });
+                Send("cl.folders", new { folders = saved.DuplicateFolders });
                 break;
             }
             case "cl.show":
@@ -166,13 +259,16 @@ sealed class Bridge
             {
                 var ids = Strings(m, "ids").Where(SystemCleanup.IsKnownId).ToList();
                 if (ids.Count == 0) { Send("sy.done", new { ok = false, note = "Nothing was ticked.", items = SystemView() }); break; }
-                long freeBefore = FreeSpace();
-                var change = _system.Begin(ids);
-                var (ok, error) = RunAdmin("--admin-clean", JsonSerializer.Serialize(ids), TimeSpan.FromMinutes(60),
-                    "You said no to admin rights, so nothing was removed.");
-                long freed = Math.Max(0, FreeSpace() - freeBefore);
-                change = _system.Finish(change, ok, error, freed);
-                Send("sy.done", new { ok, note = ok ? $"Done. Windows' cleaner finished{(freed > 0 ? $" and about {Explain.Bytes(freed)} is free again" : "")}." : error, change = ChangeView(change), items = SystemView() });
+                OneAtATime(_systemGate, () =>
+                {
+                    long freeBefore = FreeSpace();
+                    var change = _system.Begin(ids);
+                    var (ok, error) = RunAdmin("--admin-clean", JsonSerializer.Serialize(ids), TimeSpan.FromMinutes(60),
+                        "You said no to admin rights, so nothing was removed.");
+                    long freed = Math.Max(0, FreeSpace() - freeBefore);
+                    change = _system.Finish(change, ok, error, freed);
+                    Send("sy.done", new { ok, note = ok ? $"Done. Windows' cleaner finished{(freed > 0 ? $" and about {Explain.Bytes(freed)} is free again" : "")}." : error, change = ChangeView(change), items = SystemView() });
+                }, "Windows' cleaner is still running. PitStop will tell you when it's done.", type);
                 break;
             }
 
@@ -189,12 +285,15 @@ sealed class Bridge
             }
             case "ap.remove":
             {
-                var id = m.TryGetProperty("id", out var i) ? i.GetString() ?? "" : "";
-                long freeBefore = FreeSpaceAll();
-                var r = _apps.Remove(id);
-                long freed = Math.Max(0, FreeSpaceAll() - freeBefore);
-                if (r.Removed) _storage.Forget();
-                Send("ap.done", new { ok = r.Ok, removed = r.Removed, id, note = r.Note + (r.Removed && freed > 0 ? $" About {Explain.Bytes(freed)} is free again." : ""), change = ChangeView(r.Change) });
+                var id = m.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
+                OneAtATime(_removeGate, () =>
+                {
+                    long freeBefore = FreeSpaceAll();
+                    var r = _apps.Remove(id);
+                    long freed = Math.Max(0, FreeSpaceAll() - freeBefore);
+                    if (r.Removed) _storage.Forget();
+                    Send("ap.done", new { ok = r.Ok, removed = r.Removed, id, note = r.Note + (r.Removed && freed > 0 ? $" About {Explain.Bytes(freed)} is free again." : ""), change = ChangeView(r.Change) });
+                }, "Another app is still being removed. Try again when it's done.", type);
                 break;
             }
 
@@ -251,14 +350,21 @@ sealed class Bridge
                 break;
             case "hi.undo":
             {
-                var id = m.TryGetProperty("id", out var i) ? i.GetString() ?? "" : "";
-                var (ok, note) = _history.Undo(id);
-                Send("hi.result", new { ok, note, items = _history.Items.Select(ChangeView) });
+                var id = m.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
+                OneAtATime(_changeGate, () =>
+                {
+                    var (ok, note) = _history.Undo(id);
+                    if (ok) _storage.Forget();
+                    Send("hi.result", new { ok, note, items = _history.Items.Select(ChangeView) });
+                });
                 break;
             }
             case "hi.undoAll":
             {
-                var results = _history.UndoAll();
+                _changeGate.Wait();
+                List<(Change change, bool ok, string note)> results;
+                try { results = _history.UndoAll(); } finally { _changeGate.Release(); }
+                if (results.Any(r => r.ok)) _storage.Forget();
                 int okCount = results.Count(r => r.ok);
                 var notes = results.Where(r => !r.ok).Select(r => $"{r.change.Title}: {r.note}").ToList();
                 Send("hi.result", new
@@ -276,19 +382,19 @@ sealed class Bridge
                 break;
             case "se.save":
             {
-                var s = _getSettings();
                 double Num(string n, double def, double min, double max) => m.TryGetProperty(n, out var v) && v.TryGetDouble(out var x) ? Math.Clamp(x, min, max) : def;
-                s = s with
+                _updateSettings(s => s with
                 {
-                    WarningsOn = m.TryGetProperty("warningsOn", out var w) ? w.GetBoolean() : s.WarningsOn,
+                    WarningsOn = Bool(m, "warningsOn", s.WarningsOn),
                     CpuLimit = Num("cpuLimit", s.CpuLimit, 10, 100),
                     MemoryLimit = Num("memoryLimit", s.MemoryLimit, 10, 95),
                     Minutes = Num("minutes", s.Minutes, 1, 60),
                     DownloadsAgeDays = (int)Num("downloadsAgeDays", s.DownloadsAgeDays, 7, 3650),
-                    WeeklyCheckOn = m.TryGetProperty("weeklyCheckOn", out var wc) ? wc.GetBoolean() : s.WeeklyCheckOn,
-                };
-                _setSettings(s);
-                if (m.TryGetProperty("startWithWindows", out var sw)) SetStartWithWindows(sw.GetBoolean());
+                    WeeklyCheckOn = Bool(m, "weeklyCheckOn", s.WeeklyCheckOn),
+                });
+                // only touch Windows' startup list when the switch really changed (a slider move must not rewrite it)
+                if (m.TryGetProperty("startWithWindows", out var sw) && sw.ValueKind is JsonValueKind.True or JsonValueKind.False && sw.GetBoolean() != StartsWithWindows())
+                    SetStartWithWindows(sw.GetBoolean());
                 Send("se.state", SettingsView());
                 break;
             }
@@ -359,14 +465,17 @@ sealed class Bridge
     // ---------- shared helpers for the bigger cleanup ----------
 
     /// <summary>Your own files: temp, Downloads, the folders you added, and big old files + duplicates on every drive. Low priority.</summary>
-    public (List<CleanupItem> items, CleanupFolders folders) ScanOwnFiles(AppSettings s, int days, IProgress<(int pct, string text)>? progress)
+    public (List<CleanupItem> items, CleanupFolders folders) ScanOwnFiles(AppSettings s, int days, IProgress<(int pct, string text)>? progress, CancellationToken ct = default)
     {
         var folders = CleanupFolders.Default(s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : null) with { Drives = CleanupFolders.FixedDrives() };
         var old = Thread.CurrentThread.Priority;
         Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-        try { return (_cleanup.Scan(folders, days, progress: progress), folders); }
+        try { return (_cleanup.Scan(folders, days, progress: progress, ct: ct), folders); }
         finally { Thread.CurrentThread.Priority = old; }
     }
+
+    static long SizeOf(string path) { try { return new FileInfo(path).Length; } catch { return -1; } }
+    static DateTime WrittenUtc(string path) { try { return File.GetLastWriteTimeUtc(path); } catch { return DateTime.MinValue; } }
 
     static object[] SystemView()
     {

@@ -104,11 +104,17 @@ public static unsafe class ProcessControl
         return pids.Any(pid => now.TryGetValue(pid, out var ct) && createTimes.TryGetValue(pid, out var was) && ct == was);
     }
 
-    /// <summary>Force-close: only used when the owner ticked "force it". May lose unsaved work.</summary>
-    public static void Kill(IEnumerable<int> pids)
+    /// <summary>Force-close: only used when the owner ticked "force it". May lose unsaved work.
+    /// Only kills a process that is still the same one PitStop saw (same start time): Windows reuses process numbers,
+    /// so a number whose program already closed may now belong to something else.</summary>
+    public static void Kill(IEnumerable<int> pids, IReadOnlyDictionary<int, long> createTimes)
     {
+        var now = ProcessReader.ReadAll().GroupBy(p => p.Pid).ToDictionary(g => g.Key, g => g.First().CreateTime);
         foreach (var pid in pids)
+        {
+            if (!now.TryGetValue(pid, out var ct) || !createTimes.TryGetValue(pid, out var was) || ct != was) continue; // gone, or reused
             try { using var p = Process.GetProcessById(pid); p.Kill(entireProcessTree: false); } catch { /* already gone or not allowed */ }
+        }
     }
 
     /// <summary>Start a program again the normal way (as if double-clicked), with its original arguments.</summary>

@@ -21,11 +21,26 @@ function show(view) {
 }
 
 // ---------- confirm box + toast ----------
+// One box at a time. Escape cancels. For a step that can't be undone, Cancel has the focus, so a stray Enter never confirms it.
+let confirmOpen = null;
 function confirmBox(title, bodyHtml, yes = "Go ahead", danger = false) {
+  if (confirmOpen) confirmOpen(false);   // a second box replaces the first one, which counts as cancelled
   return new Promise(resolve => {
     $("mTitle").textContent = title; $("mBody").innerHTML = bodyHtml; $("mYes").textContent = yes; $("mYes").className = "btn" + (danger ? " danger" : "");
-    $("modal").hidden = false; $("mYes").focus();
-    const done = v => { $("modal").hidden = true; $("mYes").onclick = $("mNo").onclick = null; resolve(v); };
+    const behind = [...document.body.children].filter(e => e.id !== "modal" && e.id !== "toast");
+    behind.forEach(e => e.inert = true);
+    $("modal").hidden = false; (danger ? $("mNo") : $("mYes")).focus();
+    const onKey = e => { if (e.key === "Escape") { e.preventDefault(); done(false); } };
+    const done = v => {
+      if (confirmOpen !== done) return;
+      confirmOpen = null;
+      $("modal").hidden = true; $("mYes").onclick = $("mNo").onclick = null;
+      document.removeEventListener("keydown", onKey, true);
+      behind.forEach(e => e.inert = false);
+      resolve(v);
+    };
+    confirmOpen = done;
+    document.addEventListener("keydown", onKey, true);
     $("mYes").onclick = () => done(true); $("mNo").onclick = () => done(false);
   });
 }
@@ -237,8 +252,10 @@ function renderFiles() {
   $("clGo").onclick = async () => {
     const cloud = pickedItems.filter(i => i.cloudNote).length;
     const byCat = CAT_ORDER.map(c => [c, pickedItems.filter(i => i.category === c)]).filter(([, l]) => l.length);
+    const fileName = p => p.split(/[\\/]/).pop();
     if (!await confirmBox(`Move ${plural(pickedItems.length, "file")} to the Recycle Bin?`,
       `<ul>${byCat.map(([c, l]) => `<li>${h(c)}: ${plural(l.length, "file")}, ${fmtBytes(sum(l))}</li>`).join("")}</ul>
+       <p>The files:</p>${listHtml(pickedItems.map(i => fileName(i.path)), 15)}
        ${cloud ? `<p><b>${plural(cloud, "file")} ${cloud === 1 ? "is" : "are"} in a cloud folder</b>: recycling ${cloud === 1 ? "it" : "them"} also removes ${cloud === 1 ? "it" : "them"} from your cloud and other devices.</p>` : ""}
        <p>Nothing is deleted for good. You can put them back from History, or from the Recycle Bin, until you empty it.</p>`, "Move to Recycle Bin")) return;
     busy(body, "Moving files to the Recycle Bin…");
@@ -390,7 +407,14 @@ $("hiUndoAll").onclick = async () => {
 };
 
 // ================= SETTINGS =================
-let saveTimer;
+let saveTimer, seSaving = 0; // saves still waiting for their reply
+// PitStop answers every save with the settings as saved. Redrawing then would drop a slider the owner is still dragging,
+// so after a save only the "Start with Windows" switch is brought up to date (it shows what Windows really has).
+function settingsSaved(s) {
+  const sw = $("seStart");
+  if (!sw) { renderSettings(s); return; }
+  if (document.activeElement !== sw) sw.checked = !!s.startWithWindows;
+}
 function renderSettings(s) {
   $("seBody").innerHTML = `<div class="card">
     <div class="setrow"><div><b>Warn me when an app hogs the PC</b><div class="meta">PitStop sits by the clock and pops up a note if one app uses too much for too long.</div></div><input type="checkbox" class="switch" id="seWarn" ${s.warningsOn ? "checked" : ""}></div>
@@ -409,7 +433,7 @@ function renderSettings(s) {
   out();
   const save = (now = false) => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked }), now ? 0 : 400);
+    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked })), now ? 0 : 400);
   };
   ["seCpu", "seMem", "seMin"].forEach(id => $(id).oninput = () => { out(); save(); });
   $("seWarn").onchange = () => save(true);
@@ -456,8 +480,23 @@ window.PitStopScreens = {
       }
       case "hi.list": renderHistory(m.items); break;
       case "hi.result": toast(m.note, !m.ok); renderHistory(m.items); loaded.startup = false; break;
-      case "se.state": renderSettings(m); break;
-      case "error": toast(m.text, true); break;
+      case "se.state": if (seSaving > 0) { seSaving--; settingsSaved(m); } else renderSettings(m); break;
+      case "error": {
+        toast(m.text, true);
+        // stop the spinner of the request that failed, so the screen doesn't stay stuck
+        switch (m.op) {
+          case "cl.scan": cl.scanning = false; renderCleanupAll(); break;
+          case "cl.recycle": renderCleanupAll(); break;
+          case "sy.clean": cl.sysBusy = false; renderCleanupAll(); break;
+          case "ap.remove": removing = null; if ($("rmBar")) $("rmBar").hidden = true; break;
+          case "gm.load": case "gm.start": case "gm.stop": gm.outcomes = null; renderGame(); break;
+          case "st.load": case "st.set": st.queue = []; st.pending = {}; renderStartup(); break;
+          case "hi.undo": case "hi.undoAll": host("hi.load"); break;
+          case "sx.open": sx.measuring = false; renderStorage(); break;
+          case "se.save": seSaving = 0; host("se.load"); break;
+        }
+        break;
+      }
     }
   },
 };

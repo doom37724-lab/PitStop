@@ -76,6 +76,7 @@ public sealed class GameMode(History history) : IUndoer
             if (!known && !(heavy && HasWindow(g.Pids))) continue;
 
             string why = Explain.Bytes(g.Memory) + " of memory" + (g.Cpu >= 1 ? $", {Math.Round(g.Cpu)}% CPU" : "");
+            // The owner's own ticks are remembered for every app. Without one, only apps PitStop knows can come pre-ticked.
             bool tick = rememberedTicked.Contains(g.Key) || (!rememberedUnticked.Contains(g.Key) && known && k.tick);
             string? cant = g.Elevated ? "It runs as administrator, so PitStop can't close it." : null;
             list.Add(new GameModeApp(g.Key, g.Name, known ? k.cat : "Using a lot right now", why, g.Memory, g.Cpu,
@@ -101,7 +102,7 @@ public sealed class GameMode(History history) : IUndoer
             bool alive = ProcessControl.AnyAlive(g.Pids, g.CreateTimes);
             if (alive && forceIfNeeded)
             {
-                ProcessControl.Kill(g.Pids);
+                ProcessControl.Kill(g.Pids, g.CreateTimes);
                 Thread.Sleep(1500);
                 alive = ProcessControl.AnyAlive(g.Pids, g.CreateTimes);
                 outcomes.Add(new(g.Name, alive ? "Wouldn't close, even when forced." : "Closed (had to force it).", !alive));

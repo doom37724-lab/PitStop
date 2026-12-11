@@ -31,15 +31,33 @@ public sealed record AppSettings
 
     public static AppSettings Load()
     {
-        try { return File.Exists(FilePath) ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new() : new(); }
+        try { return File.Exists(FilePath) ? (JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new()).Normalized() : new(); }
         catch { return new(); } // a damaged settings file must never stop PitStop from opening
     }
 
+    /// <summary>A hand-edited file can hold nulls or odd numbers: fall back to safe values instead of failing later.</summary>
+    public AppSettings Normalized() => this with
+    {
+        CpuLimit = Math.Clamp(CpuLimit, 10, 100),
+        MemoryLimit = Math.Clamp(MemoryLimit, 10, 95),
+        Minutes = Math.Clamp(Minutes, 1, 60),
+        CooldownMinutes = Math.Clamp(CooldownMinutes, 1, 24 * 60),
+        DownloadsAgeDays = Math.Clamp(DownloadsAgeDays, 7, 3650),
+        GameModeTicked = GameModeTicked ?? [],
+        GameModeUnticked = GameModeUnticked ?? [],
+        DuplicateFolders = DuplicateFolders ?? [],
+    };
+
+    static readonly object SaveLock = new();
+
     public void Save()
     {
-        Directory.CreateDirectory(Folder);
-        var tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
-        File.Move(tmp, FilePath, overwrite: true);
+        lock (SaveLock) // the window and background work can save at the same moment; they share one temp file
+        {
+            Directory.CreateDirectory(Folder);
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
+            File.Move(tmp, FilePath, overwrite: true);
+        }
     }
 }

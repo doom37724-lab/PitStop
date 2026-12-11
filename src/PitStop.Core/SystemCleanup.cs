@@ -121,9 +121,19 @@ public static class SystemCleanup
             }
             using var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cleanmgr.exe"), "/sagerun:731") { UseShellExecute = false });
             if (p is null) return (false, "Couldn't start Windows' cleaner.");
-            p.WaitForExit(TimeSpan.FromMinutes(45));
-            // cleanmgr hands some work to child processes; give them a moment to finish
-            while (Process.GetProcessesByName("cleanmgr").Length > 0) Thread.Sleep(1000);
+            bool finished = p.WaitForExit(TimeSpan.FromMinutes(45));
+            // cleanmgr hands some work to child processes; give them a while to finish, but never wait forever
+            // (another cleanmgr the owner opened would otherwise keep this helper, and PitStop's ticks, around for good)
+            var deadline = DateTime.UtcNow.AddMinutes(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                var left = Process.GetProcessesByName("cleanmgr");
+                bool any = left.Length > 0;
+                foreach (var x in left) x.Dispose();
+                if (!any) break;
+                Thread.Sleep(1000);
+            }
+            if (!finished) return (false, "Windows' cleaner didn't finish within 45 minutes, so PitStop stopped waiting. Some leftovers may already be gone.");
             return (true, null);
         }
         catch (Exception ex) { return (false, "Windows' cleaner failed: " + ex.Message); }

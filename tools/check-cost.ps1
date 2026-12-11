@@ -1,5 +1,6 @@
 # Starts PitStop, lets it settle, measures its own CPU + memory (window + WebView2 parts),
-# then saves a screenshot. Usage: powershell -File tools\check-cost.ps1 [-Shot docs\screenshots\x.png] [-Keep]
+# then saves a screenshot. Usage: powershell -File tools\check-cost.ps1 [-Shot docs\private-screenshots\x.png] [-Keep]
+# (save shots under docs\private-screenshots: they can show your own paths and apps, and that folder is never committed)
 param([string]$Shot = "", [switch]$Keep, [int]$Seconds = 10)
 $exe = Join-Path $PSScriptRoot "..\src\PitStop.App\bin\Release\net10.0-windows\win-x64\PitStop.exe"
 $p = Start-Process $exe -PassThru

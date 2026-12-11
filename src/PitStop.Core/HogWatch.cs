@@ -25,7 +25,9 @@ public sealed class HogWatch(HogLimits limits)
 
     public List<HogWarning> Feed(Snapshot s, DateTime now)
     {
-        if (now - _lastFeed > MaxGap) { _cpuSince.Clear(); _memSince.Clear(); }
+        var gap = now - _lastFeed;
+        // a long gap (the PC slept) or the clock going backwards: start counting again
+        if (gap > MaxGap || gap < TimeSpan.Zero) { _cpuSince.Clear(); _memSince.Clear(); }
         _lastFeed = now;
         var result = new List<HogWarning>();
         var seen = new HashSet<string>();
@@ -38,7 +40,7 @@ public sealed class HogWatch(HogLimits limits)
             bool cpuOver = Track(_cpuSince, a.Name, a.CpuPercent >= Limits.CpuPercent, now);
             bool memOver = Track(_memSince, a.Name, memPct >= Limits.MemoryPercent, now);
             if (!Enabled || !(cpuOver || memOver)) continue;
-            if (_lastWarned.TryGetValue(a.Name, out var last) && now - last < TimeSpan.FromMinutes(Limits.CooldownMinutes)) continue;
+            if (_lastWarned.TryGetValue(a.Name, out var last) && now >= last && now - last < TimeSpan.FromMinutes(Limits.CooldownMinutes)) continue;
 
             _lastWarned[a.Name] = now;
             string mins = Limits.Minutes < 1 ? $"{Math.Round(Limits.Minutes * 60).ToString(CultureInfo.InvariantCulture)} seconds"

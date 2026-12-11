@@ -24,13 +24,15 @@ public static unsafe class ProcessReader
     {
         while (true)
         {
-            var buf = NativeMemory.Alloc((nuint)_bufferSize);
+            // Read the size once: ReadAll runs on several threads, and the buffer must be exactly the size Windows is told.
+            int size = Volatile.Read(ref _bufferSize);
+            var buf = NativeMemory.Alloc((nuint)size);
             try
             {
-                uint status = NtQuerySystemInformation(SystemProcessInformation, buf, _bufferSize, out int needed);
+                uint status = NtQuerySystemInformation(SystemProcessInformation, buf, size, out int needed);
                 if (status == StatusInfoLengthMismatch)
                 {
-                    _bufferSize = Math.Max(_bufferSize * 2, needed + 64 * 1024);
+                    Volatile.Write(ref _bufferSize, Math.Max(size * 2, needed + 64 * 1024));
                     continue;
                 }
                 if (status != 0) throw new InvalidOperationException($"NtQuerySystemInformation failed: 0x{status:X8}");
