@@ -49,3 +49,8 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1   # makes dis
 `tools\ui-test.ps1` clicks through every screen in the developer build, using only a dummy app, a made-up startup entry and made-up files.
 
 Made with C# (.NET 10), WinForms + WebView2, and Inno Setup. The logo was modelled with [Sculta](https://www.npmjs.com/package/sculta-3d).
+
+## License and security
+
+PitStop is open source under the [MIT License](LICENSE): use it, change it, share it.
+Found a security problem? Please report it privately, see [SECURITY.md](SECURITY.md).
