@@ -90,3 +90,23 @@ Dark background, one accent colour, rounded cards, big round progress rings. Lef
 
 ## Left to the builder
 Exact colours and fonts (to be shown to the owner), code layout, the known-apps list contents, and the duplicate-scan details.
+
+---
+
+# Version 0.2: bigger cleanup (owner's decisions, 2026-12-10)
+
+## What the owner asked for
+"Clean up old system files like old Windows files, double installs, make it check all files automatically, overall bigger and cleaner." Plus put PitStop on GitHub.
+
+## Owner's decisions
+- **Windows leftovers: allowed, with a big warning.** These can't go to the Recycle Bin, so PitStop uses **Windows' own built-in cleanup** (the same one as Disk Cleanup) for them only. Each one is listed separately, marked **"Can't be undone"** in red, never pre-ticked, and needs admin rights. Windows.old also says plainly that afterwards you can't go back to the previous Windows version. These are the **only** permanent deletions in PitStop; your own files stay Recycle Bin only. Each one is still written into History (marked "can't be undone").
+- **Apps installed twice: shown, plus Remove = the app's own uninstaller** (same as Settings → Apps). PitStop can't undo an uninstall, and it says so before you confirm.
+- **Automatic checking: all three.** (1) Look across **every drive**, not just Downloads. (2) **Start scanning by itself** when Cleanup opens. (3) A **weekly check** in the background by the clock, with a note if there's a lot to clean. Nothing is ever removed automatically; you still tick and confirm.
+- **GitHub: public**, with the owner's email replaced by GitHub's private "noreply" address. The installer goes on a Releases page for friends.
+
+## How it works (builder's calls, for the owner to check)
+- **Windows leftovers** (measured and cleaned through the admin helper, which only accepts this fixed list): previous Windows installation (Windows.old), Windows Update leftovers, Windows' temp folder, Delivery Optimization files (update sharing), error reports and crash dumps, old upgrade logs, and the thumbnail cache. Windows' own cleaner removes the ones you pick. The admin helper keeps refusing anything not on the list.
+- **Apps installed twice:** read from the same list Settings → Apps uses. Entries are grouped by name (ignoring version numbers and "x64/x86"). Runtimes that are *meant* to be side by side (Visual C++, .NET, DirectX) are shown with "Leave these: other apps need each version" and are never offered for removal. The page also lists **all installed apps** by size, with install dates (and says when Windows doesn't know the size or date).
+- **Every drive:** finds **big files** (500 MB or more, not changed for 6+ months) and **duplicates** (10 MB or more) on all fixed drives. It always skips: Windows, Program Files, ProgramData, AppData, the Recycle Bin, program/game folders (.exe/.dll), **project folders** (containing .git, project.godot, package.json or a .sln, so game and code projects are never touched), hidden/system folders, and online-only cloud files. It runs at low priority with a real progress ring, and remembers the last results.
+- **Weekly check:** runs only when the PC is idle (CPU under 30%, no full-screen game), at low priority, own files only (no admin prompt in the background). It shows a note by the clock if 2 GB or more could be freed. The day of the last check is kept in settings.
+- **Bigger and cleaner screens:** Cleanup becomes one page with a big "You could free up X GB" summary and four sections: **Your files** (Recycle Bin, undoable) · **Windows leftovers** (permanent, admin) · **Apps installed twice** · **All installed apps**. The Overview gets a **drive space card** (free/used bar for each drive) and a "Free up X GB" button once a scan has run.
