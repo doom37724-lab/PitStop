@@ -1,0 +1,48 @@
+<p align="center"><img src="art/logo/pitstop-logo-flat-1024.png" width="140" alt="PitStop logo"></p>
+
+<h1 align="center">PitStop</h1>
+<p align="center"><b>Quick pit stop for your PC.</b> An honest PC optimizer for Windows 10 and 11.<br>
+It looks first, changes nothing until you pick it, and every change can be undone.</p>
+
+<p align="center"><a href="../../releases/latest"><b>⬇ Download the installer</b></a></p>
+
+![PitStop overview](docs/screenshots/03-with-logo.png)
+
+## Why another optimizer?
+Most "PC booster" apps hide what they change, show scary made-up numbers, and can't put things back. PitStop does the opposite:
+
+- **Look first.** Every screen only reads your PC until you tick something and confirm a box that lists exactly what will happen.
+- **Undo everything.** Every change is written to a History list *before* it's made, and one click puts it back.
+- **Recycle Bin only** for your files: nothing of yours is ever deleted for good.
+- **No registry "cleaners", no switching off Windows security or updates, no virus scans, no fake numbers.** If PitStop can't tell something, it says so.
+- **Nothing is sent online.**
+- **Light:** about 3% of one CPU core with the window open, and about 25 MB of memory while it waits by the clock.
+
+## What it does
+| | |
+|---|---|
+| **What's slow** | Live CPU, memory, disk and graphics card gauges, plus the top programs in plain words ("Chrome is using 3.1 GB of memory"). |
+| **Game mode** | Suggests heavy background apps (browsers, launchers, cloud sync, RGB tools), you tick which to close, it remembers your picks. **Back to normal** reopens them. |
+| **Startup** | Apps that start with Windows, what each one is and whether it's needed. Switching one off works exactly like Task Manager. |
+| **Cleanup** | Old temp files, old downloads, leftover installers and duplicate files, to the Recycle Bin. Program and game folders are always left alone. |
+| **History** | Every change, with **Undo** and **Undo everything**. |
+| **By the clock** | Warns you when one app hogs your CPU or memory for a few minutes. |
+
+![Hog warning](docs/screenshots/04-hog-warning.png)
+
+## Installing
+1. Download `PitStop-Setup-x.y.z.exe` from [Releases](../../releases/latest). Everything it needs is included.
+2. Windows may say **"Windows protected your PC"**. That happens for any app without a paid code-signing certificate: click **More info → Run anyway**.
+3. Pick **Install for me only** (no admin password needed).
+
+PitStop uses Microsoft Edge WebView2, which is already part of Windows 11 and almost every Windows 10 PC.
+
+## Building it yourself
+Needs the .NET 10 SDK and Inno Setup 6.
+```powershell
+dotnet test tests\PitStop.Core.Tests
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1   # makes dist\PitStop-Setup-*.exe
+```
+`tools\ui-test.ps1` clicks through every screen in the developer build, using only a dummy app, a made-up startup entry and made-up files.
+
+Made with C# (.NET 10), WinForms + WebView2, and Inno Setup. The logo was modelled with [Sculta](https://www.npmjs.com/package/sculta-3d).
