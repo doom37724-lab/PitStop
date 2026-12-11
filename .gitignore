@@ -485,3 +485,8 @@ $RECYCLE.BIN/
 publish/
 dist/
 
+
+# screenshots with personal paths: kept on this PC only
+docs/private-screenshots/
+docs/screenshots/ui/
+docs/screenshots/06-all-screens.png
