@@ -13,6 +13,7 @@
   const shot = async name => { shotDone = false; chrome.webview.postMessage({ type: "test.shot", name }); await until(() => shotDone, 10000, "screenshot " + name); };
   const el = id => document.getElementById(id);
   const go = async view => { document.querySelector(`.nav[data-view=${view}]`).click(); await sleep(200); };
+  const confirmNo = async name => { await until(() => !el("modal").hidden, 10000, "confirm box"); await sleep(250); if (name) await shot(name); el("mNo").click(); };
   const confirmYes = async name => { await until(() => !el("modal").hidden, 10000, "confirm box"); await sleep(250); if (name) await shot(name); el("mYes").click(); };
   const toastText = () => el("toast").hidden ? "" : el("toast").textContent;
   const waitToast = async () => { el("toast").hidden = true; await until(() => !el("toast").hidden, 60000, "result message"); return el("toast").textContent; };
@@ -61,11 +62,12 @@
     await shot("08-startup-done");
 
     // ---- Cleanup: scan, tick only the made-up old files, recycle ----
-    await go("cleanup");
-    el("clScan").click();
-    await sleep(300);
+    await go("cleanup");   // scans by itself
+    await sleep(400);
     await shot("09-cleanup-scanning");
-    await until(() => document.querySelector(".cl-one") || document.querySelector("#clBody .empty"), 120000, "scan results");
+    await until(() => !cl.scanning && (document.querySelector(".cl-one") || document.querySelector("#clPane .empty")), 180000, "scan results");
+    await until(() => cl.sys && cl.apps, 60000, "Windows leftovers and apps");
+    await sleep(300);
     document.querySelectorAll(".cl-more").forEach(b => b.click());
     await sleep(300);
     const mine = [...document.querySelectorAll(".cl-one")].filter(c => c.dataset.p.includes("PitStopUITest"));
@@ -78,6 +80,30 @@
     el("clGo").click();
     await confirmYes("11-cleanup-confirm");
     log("cleanup: " + await waitToast());
+
+    // ---- Windows leftovers + apps: look, open the confirm boxes, then CANCEL (these are permanent) ----
+    document.querySelector('#clTabs button[data-t="windows"]').click();
+    await sleep(400);
+    await shot("11b-windows-leftovers");
+    const thumbs = document.querySelector('.sy-one[data-id="thumbnails"]');
+    if (thumbs) { tick(thumbs); await sleep(200); el("syGo").click(); await confirmNo("11c-windows-confirm-cancelled"); untick(document.querySelector('.sy-one[data-id="thumbnails"]')); }
+    document.querySelector('#clTabs button[data-t="apps"]').click();
+    await sleep(400);
+    await shot("11d-apps");
+    const rm = document.querySelector(".ap-rm");
+    if (rm) { rm.click(); await confirmNo("11e-app-remove-cancelled"); }
+    log("leftovers/apps: looked, both confirm boxes cancelled");
+
+    // ---- Storage: measure the smallest drive, then look inside its biggest folder ----
+    await go("storage");
+    await until(() => sx.drives.length, 20000, "drives");
+    const small = [...sx.drives].sort((a, b) => (a.total - a.free) - (b.total - b.free))[0];
+    sxOpen(small.name + "\\");
+    await until(() => !sx.measuring && sx.level, 180000, "storage level");
+    await shot("11f-storage-drive");
+    const firstFolder = document.querySelector(".sxrow.folder");
+    if (firstFolder) { firstFolder.click(); await until(() => !sx.measuring && sx.level && sx.level.path !== small.name + "\\", 60000, "inside folder"); await sleep(200); await shot("11g-storage-folder"); }
+    log("storage: " + small.name + " measured, " + sx.level.size);
 
     // ---- History: undo everything ----
     await go("history");

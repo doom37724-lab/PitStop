@@ -30,6 +30,9 @@ public sealed class MainForm : Form
     WebView2? _web;
     volatile bool _pageReady, _showing;
     bool _allowVisible, _quitting, _loopStarted;
+    readonly DateTime _startedAt = DateTime.Now;
+    int _weeklyRunning;
+    volatile string? _pendingView;   // a screen to open when the owner clicks the note by the clock
 
     public MainForm(bool startHidden)
     {
@@ -57,6 +60,7 @@ public sealed class MainForm : Form
         _tray = new NotifyIcon { Icon = Icon, Text = "PitStop: watching your PC", ContextMenuStrip = menu, Visible = true };
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowFromClock(); };
         _tray.BalloonTipClicked += (_, _) => ShowFromClock();
+        _tray.BalloonTipClosed += (_, _) => _pendingView = null;
 
         Resize += (_, _) => _showing = Visible && WindowState != FormWindowState.Minimized;
         FormClosing += OnClosing;
@@ -98,6 +102,14 @@ public sealed class MainForm : Form
         _showing = true;
         _timer.Period = OpenInterval;
         await EnsureWebAsync();
+        GoToPendingView();
+    }
+
+    void GoToPendingView()
+    {
+        if (_pendingView is not { } view || !_pageReady) return;
+        _pendingView = null;
+        _web?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "goto", view }));
     }
 
     void HideToClock()
@@ -191,7 +203,7 @@ public sealed class MainForm : Form
         cw.Settings.AreBrowserAcceleratorKeysEnabled = false;
 #endif
         cw.SetVirtualHostNameToFolderMapping("app.pitstop", Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.DenyCors);
-        cw.NavigationCompleted += (_, _) => _pageReady = true;
+        cw.NavigationCompleted += (_, _) => { _pageReady = true; GoToPendingView(); };
         cw.WebMessageReceived += (_, e) => _bridge.Handle(e.WebMessageAsJson);
 #if DEBUG
         // Developer-only test driver: runs a script that clicks through the screens and asks for page screenshots.
@@ -233,7 +245,7 @@ public sealed class MainForm : Form
                 try
                 {
                     var snap = _sampler.Sample(full: showing);
-                    if (primed) warnings = _hogs.Feed(snap, DateTime.Now);
+                    if (primed) { warnings = _hogs.Feed(snap, DateTime.Now); MaybeWeeklyCheck(snap); }
                     if (showing && _pageReady)
                         json = primed
                             ? JsonSerializer.Serialize(View.From(snap), View.Json)
@@ -260,8 +272,46 @@ public sealed class MainForm : Form
         catch (InvalidOperationException) { /* window already gone */ }
     }
 
+    // ---------- weekly look for files to clean ----------
+
+    /// <summary>
+    /// Once a week, when the PC is idle (CPU under 30%, nothing full-screen, PitStop running 3+ minutes), look for files
+    /// to clean at low priority. Looks only; shows a note by the clock if 2 GB or more could be freed.
+    /// </summary>
+    void MaybeWeeklyCheck(Snapshot snap)
+    {
+        var s = _settings;
+        if (!s.WeeklyCheckOn || DateTime.Now - _startedAt < TimeSpan.FromMinutes(3)) return;
+        if (s.LastWeeklyCheck is DateTime last && DateTime.Now - last < TimeSpan.FromDays(7)) return;
+        if (snap.CpuPercent is not double cpu || cpu > 30 || FullScreenBusy()) return;
+        if (Interlocked.Exchange(ref _weeklyRunning, 1) == 1) return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var (items, _) = _bridge.ScanOwnFiles(s, s.DownloadsAgeDays, null);
+                long total = items.Sum(i => i.Size);
+                ApplySettings(_settings with { LastWeeklyCheck = DateTime.Now });
+                if (total >= 2L * 1024 * 1024 * 1024)
+                    BeginInvoke(() =>
+                    {
+                        _pendingView = "cleanup";
+                        _tray.ShowBalloonTip(12000, $"You could free up {Explain.Bytes(total)}",
+                            "PitStop's weekly check found old and duplicate files. Click to look. Nothing is removed until you pick it.", ToolTipIcon.None);
+                    });
+            }
+            catch { /* a weekly look is nice-to-have; never crash over it */ }
+            finally { _weeklyRunning = 0; }
+        });
+    }
+
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    /// <summary>A full-screen game, a presentation, or "busy": don't do background work then.</summary>
+    static bool FullScreenBusy() => SHQueryUserNotificationState(out var st) == 0 && st is 2 or 3 or 4;
+
     void Warn(List<HogWarning> warnings)
     {
+        _pendingView = null;
         string title = warnings.Count == 1 ? $"{warnings[0].App} is hogging your PC" : $"{warnings.Count} apps are hogging your PC";
         string text = string.Join("\n", warnings.Select(w => w.Text)) + "\nClick to see what's using your PC.";
         _tray.ShowBalloonTip(10000, title, text, ToolTipIcon.None);

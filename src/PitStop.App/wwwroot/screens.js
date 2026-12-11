@@ -10,7 +10,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // ---------- navigation ----------
 const loaded = {};
-const LOADERS = { game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => renderCleanupStart(), history: () => host("hi.load"), settings: () => host("se.load") };
+const LOADERS = { storage: () => sxStart(), game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => host("hi.load"), settings: () => host("se.load") };
 const RELOAD_EACH_TIME = new Set(["history", "game"]);
 document.querySelectorAll(".nav[data-view]").forEach(a => a.addEventListener("click", () => show(a.dataset.view)));
 function show(view) {
@@ -21,9 +21,9 @@ function show(view) {
 }
 
 // ---------- confirm box + toast ----------
-function confirmBox(title, bodyHtml, yes = "Go ahead") {
+function confirmBox(title, bodyHtml, yes = "Go ahead", danger = false) {
   return new Promise(resolve => {
-    $("mTitle").textContent = title; $("mBody").innerHTML = bodyHtml; $("mYes").textContent = yes;
+    $("mTitle").textContent = title; $("mBody").innerHTML = bodyHtml; $("mYes").textContent = yes; $("mYes").className = "btn" + (danger ? " danger" : "");
     $("modal").hidden = false; $("mYes").focus();
     const done = v => { $("modal").hidden = true; $("mYes").onclick = $("mNo").onclick = null; resolve(v); };
     $("mYes").onclick = () => done(true); $("mNo").onclick = () => done(false);
@@ -135,40 +135,88 @@ function renderStartup() {
 }
 
 // ================= CLEANUP =================
-let cl = { items: [], picked: new Set(), folders: [], days: 90, expanded: {}, scanned: false };
-const CAT_ORDER = ["Old temporary files", "Leftover installers", "Old downloads", "Duplicate files"];
+// One page, three parts: your own files (Recycle Bin, undoable) · Windows leftovers (permanent, admin) · apps.
+let cl = { items: [], picked: new Set(), folders: [], days: 90, expanded: {}, scanned: false, scanning: false, pct: 0, step: "",
+  tab: "files", showOptions: false, sys: null, sysPicked: new Set(), sysBusy: false, apps: null, allShown: 15 };
+const CAT_ORDER = ["Old temporary files", "Leftover installers", "Old downloads", "Big old files", "Duplicate files"];
 const CAT_NOTE = {
   "Old temporary files": "Files apps left behind in your temp folder and haven't touched for a week or more. Files that are still in use are skipped.",
   "Leftover installers": "Setup files in your Downloads folder. The apps they installed keep working without them.",
   "Old downloads": "Files you downloaded a while ago. PitStop can't tell if you still use them, so check before ticking.",
-  "Duplicate files": "Exact copies of another file (same contents). The oldest copy is always kept and isn't listed.",
+  "Big old files": "Files of 500 MB or more on any drive that haven't changed for 6 months or more. PitStop can't tell when you last opened them, so check first.",
+  "Duplicate files": "Exact copies of another file (same contents), on any drive. The oldest copy is always kept and isn't listed.",
 };
-function renderCleanupStart() {
+const sum = list => list.reduce((s, i) => s + (typeof i.bytes === "number" ? i.bytes : typeof i.size === "number" ? i.size : 0), 0);
+
+function openCleanup() {
+  $("clBody").innerHTML = `<div class="card summary"><div><div class="sum-big" id="clSum"></div><div class="sum-sub" id="clSumSub"></div></div>
+      <button class="btn ghost small" id="clLookAgain">Look again</button></div>
+    <div class="segtabs" id="clTabs">
+      <button data-t="files">Your files<span id="tFiles"></span></button>
+      <button data-t="windows">Windows leftovers<span id="tWin"></span></button>
+      <button data-t="apps">Apps<span id="tApps"></span></button></div>
+    <div id="clPane"></div>`;
+  $("clTabs").querySelectorAll("button").forEach(b => b.onclick = () => { cl.tab = b.dataset.t; renderCleanupAll(); });
+  $("clLookAgain").onclick = () => { startScan(); cl.sys = null; host("sy.load"); cl.apps = null; host("ap.load"); };
+  startScan(); host("sy.load"); host("ap.load");
+}
+function startScan() { cl.scanning = true; cl.pct = 0; cl.step = "Starting…"; renderCleanupAll(); host("cl.scan", { days: cl.days }); }
+
+function renderSummary() {
+  const files = sum(cl.items), sysKnown = (cl.sys ?? []).filter(i => i.present && i.bytes > 0);
+  const sys = sum(sysKnown), partial = (cl.sys ?? []).some(i => i.partial && i.bytes > 0);
+  const busyNow = cl.scanning || !cl.sys;
+  $("clSum").innerHTML = busyNow && !files && !sys ? `<span class="spin"></span>Looking for space you could free up…`
+    : `You could free up ${partial ? "at least " : "about "}<b>${fmtBytes(files + sys)}</b>${busyNow ? ` <span class="muted small">(still looking…)</span>` : ""}`;
+  $("clSumSub").innerHTML = `<span class="dotk ok"></span>${fmtBytes(files)} in your files: to the Recycle Bin, can be put back
+    &nbsp;·&nbsp; <span class="dotk hot"></span>${partial ? "at least " : ""}${fmtBytes(sys)} of Windows leftovers: removed for good`;
+  const tw = n => n ? `<em>${n}</em>` : "";
+  $("tFiles").innerHTML = cl.scanning ? `<em>…</em>` : tw(cl.items.length ? fmtBytes(files) : "");
+  $("tWin").innerHTML = cl.sys ? tw(sys ? fmtBytes(sys) : "") : `<em>…</em>`;
+  $("tApps").innerHTML = cl.apps ? tw(cl.apps.twice.filter(g => !g.keepAll).length ? `${cl.apps.twice.filter(g => !g.keepAll).length} twice` : "") : `<em>…</em>`;
+  $("clTabs").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.t === cl.tab));
+}
+function renderCleanupAll() {
+  if (!$("clPane")) return;
+  renderSummary();
+  if (cl.tab === "files") renderFiles(); else if (cl.tab === "windows") renderWindows(); else renderApps();
+}
+
+// ---- your files ----
+function scanRing() {
+  $("clPane").innerHTML = `<div class="card"><div class="scanring"><div class="aring"><svg viewBox="0 0 120 120"><circle class="t" cx="60" cy="60" r="52"/><circle class="v" id="clRing" cx="60" cy="60" r="52" pathLength="100"/></svg><div class="apct" id="clPct">0%</div></div><div class="atitle">Looking through your drives</div><div class="astep" id="clStep"></div>
+    <p class="muted small" style="margin-top:10px">Looking only. Windows, program and game folders, mods and code projects are always skipped.</p></div></div>`;
+  updateRing();
+}
+function updateRing() { if (!$("clRing")) return; $("clRing").style.strokeDashoffset = 100 - cl.pct; $("clPct").textContent = Math.round(cl.pct) + "%"; $("clStep").textContent = cl.step; }
+
+function optionsHtml() {
   const ages = [30, 60, 90, 180, 365];
-  $("clBody").innerHTML = `<div class="card"><div class="card-h"><h2>Look for files to clean up</h2><button class="btn" id="clScan">${cl.scanned ? "Look again" : "Scan my PC"}</button></div>
-    <p class="muted">PitStop looks in your temp folder and Downloads, and for duplicates in the folders below. Program and game folders are always left alone. Looking changes nothing.</p>
+  return `<div class="card"><div class="card-h"><h2>Options</h2><button class="btn small" id="clScan">Look again with these</button></div>
     <div class="setrow" style="padding-bottom:6px"><div>Count downloads as "old" after</div><select id="clDays">${ages.map(d => `<option value="${d}" ${d === cl.days ? "selected" : ""}>${d < 365 ? d + " days" : "1 year"}</option>`).join("")}</select></div>
-    <div style="margin-top:10px">Folders to check for duplicates:</div>
+    <div style="margin-top:10px">Extra folders to check for smaller duplicates (1 MB+). Every drive is already checked for big ones (10 MB+):</div>
     <div class="folders" id="clFolders">${cl.folders.map(f => `<span title="${h(f)}">${h(f)}<button data-f="${h(f)}" title="Remove">×</button></span>`).join("") || `<span class="muted">Downloads and Desktop</span>`}
       <button class="btn ghost small" id="clAdd">Add folder…</button></div></div>`;
-  $("clScan").onclick = () => { cl.days = +$("clDays").value; scanRing(0, "Starting…"); host("cl.scan", { days: cl.days }); };
+}
+function wireOptions() {
+  if (!$("clScan")) return;
+  $("clScan").onclick = () => { cl.days = +$("clDays").value; startScan(); };
   $("clAdd").onclick = () => host("cl.addFolder");
   $("clFolders").querySelectorAll("button[data-f]").forEach(b => b.onclick = () => host("cl.removeFolder", { folder: b.dataset.f }));
 }
-function scanRing(pct, text) {
-  if (!$("clRing")) $("clBody").innerHTML = `<div class="card"><div class="scanring"><div class="aring"><svg viewBox="0 0 120 120"><circle class="t" cx="60" cy="60" r="52"/><circle class="v" id="clRing" cx="60" cy="60" r="52" pathLength="100"/></svg><div class="apct" id="clPct">0%</div></div><div class="atitle">Analyzing your PC</div><div class="astep" id="clStep"></div></div></div>`;
-  $("clRing").style.strokeDashoffset = 100 - pct; $("clPct").textContent = Math.round(pct) + "%"; $("clStep").textContent = text;
-}
-function renderCleanup() {
-  const body = $("clBody");
+
+function renderFiles() {
+  const body = $("clPane");
+  if (cl.scanning) { if (!$("clRing")) scanRing(); else updateRing(); return; }
   const cats = CAT_ORDER.map(c => ({ c, items: cl.items.filter(i => i.category === c).sort((a, b) => b.size - a.size) })).filter(x => x.items.length);
-  if (!cats.length) { renderCleanupStart(); body.insertAdjacentHTML("beforeend", `<div class="card"><p class="empty">Nothing to clean up. Nice and tidy.</p></div>`); return; }
-  let html = `<div class="card"><div class="card-h"><h2>Found ${plural(cl.items.length, "file")} · ${fmtBytes(cl.items.reduce((s, i) => s + i.size, 0))}</h2><button class="btn ghost small" id="clAgain">Change options / look again</button></div>
-    <p class="muted small">Nothing is ticked for you. Tick what you want gone. Space comes back when you empty the Recycle Bin; until then you can put files back from History.</p></div>`;
+  let html = `<div class="card slim"><div class="card-h"><p class="muted small">Nothing is ticked for you. Ticked files go to the <b>Recycle Bin</b>: space comes back when you empty it, and until then you can put them back from History.</p>
+    <button class="linkish" id="clOpt">${cl.showOptions ? "Hide options" : "Options"}</button></div></div>`;
+  if (cl.showOptions) html += optionsHtml();
+  if (!cats.length) html += `<div class="card"><p class="empty">Nothing to clean up in your files. Nice and tidy.</p></div>`;
   for (const { c, items } of cats) {
     const all = items.every(i => cl.picked.has(i.path)), some = items.some(i => cl.picked.has(i.path));
     const showN = cl.expanded[c] ? items.length : 8;
-    html += `<div class="card cat"><div class="card-h"><h2><input type="checkbox" class="check cl-all" data-c="${h(c)}" ${all ? "checked" : ""} title="Tick all">${h(c)} <span class="muted small">${plural(items.length, "file")}</span></h2><span class="size">${fmtBytes(items.reduce((s, i) => s + i.size, 0))}</span></div>
+    html += `<div class="card cat"><div class="card-h"><h2><input type="checkbox" class="check cl-all" data-c="${h(c)}" ${all ? "checked" : ""} title="Tick all">${h(c)} <span class="muted small">${plural(items.length, "file")}</span></h2><span class="size">${fmtBytes(sum(items))}</span></div>
       <p class="muted small" style="margin-top:4px">${h(CAT_NOTE[c])}${some && !all ? ` <b>${items.filter(i => cl.picked.has(i.path)).length} ticked.</b>` : ""}</p>
       <ul class="rows">${items.slice(0, showN).map(i => `<li class="row"><input type="checkbox" class="check cl-one" data-p="${h(i.path)}" ${cl.picked.has(i.path) ? "checked" : ""}>
         <div><div class="nm">${h(i.path.split("\\").pop())}</div><div class="meta">${h(i.detail)}</div>${i.cloudNote ? `<div class="warnline">${h(i.cloudNote)}</div>` : ""}
@@ -177,24 +225,125 @@ function renderCleanup() {
       ${items.length > showN ? `<button class="linkish more cl-more" data-c="${h(c)}">Show all ${items.length}</button>` : ""}</div>`;
   }
   const pickedItems = cl.items.filter(i => cl.picked.has(i.path));
-  html += `<div class="bar-actions"><span class="what">${pickedItems.length ? `<b>${plural(pickedItems.length, "file")} ticked · ${fmtBytes(pickedItems.reduce((s, i) => s + i.size, 0))}</b>` : "Tick the files you want to move to the Recycle Bin."}</span>
+  html += `<div class="bar-actions"><span class="what">${pickedItems.length ? `<b>${plural(pickedItems.length, "file")} ticked · ${fmtBytes(sum(pickedItems))}</b>` : "Tick the files you want to move to the Recycle Bin."}</span>
     <button class="btn" id="clGo" ${pickedItems.length ? "" : "disabled"}>Move to Recycle Bin</button></div>`;
   body.innerHTML = html;
-  body.querySelectorAll(".cl-one").forEach(c => c.onchange = () => { c.checked ? cl.picked.add(c.dataset.p) : cl.picked.delete(c.dataset.p); renderCleanup(); });
-  body.querySelectorAll(".cl-all").forEach(c => c.onchange = () => { cl.items.filter(i => i.category === c.dataset.c).forEach(i => c.checked ? cl.picked.add(i.path) : cl.picked.delete(i.path)); renderCleanup(); });
-  body.querySelectorAll(".cl-more").forEach(b => b.onclick = () => { cl.expanded[b.dataset.c] = true; renderCleanup(); });
+  wireOptions();
+  $("clOpt").onclick = () => { cl.showOptions = !cl.showOptions; renderFiles(); };
+  body.querySelectorAll(".cl-one").forEach(c => c.onchange = () => { c.checked ? cl.picked.add(c.dataset.p) : cl.picked.delete(c.dataset.p); renderCleanupAll(); });
+  body.querySelectorAll(".cl-all").forEach(c => c.onchange = () => { cl.items.filter(i => i.category === c.dataset.c).forEach(i => c.checked ? cl.picked.add(i.path) : cl.picked.delete(i.path)); renderCleanupAll(); });
+  body.querySelectorAll(".cl-more").forEach(b => b.onclick = () => { cl.expanded[b.dataset.c] = true; renderFiles(); });
   body.querySelectorAll(".cl-show").forEach(b => b.onclick = () => host("cl.show", { path: b.dataset.p }));
-  $("clAgain").onclick = renderCleanupStart;
   $("clGo").onclick = async () => {
     const cloud = pickedItems.filter(i => i.cloudNote).length;
     const byCat = CAT_ORDER.map(c => [c, pickedItems.filter(i => i.category === c)]).filter(([, l]) => l.length);
     if (!await confirmBox(`Move ${plural(pickedItems.length, "file")} to the Recycle Bin?`,
-      `<ul>${byCat.map(([c, l]) => `<li>${h(c)}: ${plural(l.length, "file")}, ${fmtBytes(l.reduce((s, i) => s + i.size, 0))}</li>`).join("")}</ul>
+      `<ul>${byCat.map(([c, l]) => `<li>${h(c)}: ${plural(l.length, "file")}, ${fmtBytes(sum(l))}</li>`).join("")}</ul>
        ${cloud ? `<p><b>${plural(cloud, "file")} ${cloud === 1 ? "is" : "are"} in a cloud folder</b>: recycling ${cloud === 1 ? "it" : "them"} also removes ${cloud === 1 ? "it" : "them"} from your cloud and other devices.</p>` : ""}
        <p>Nothing is deleted for good. You can put them back from History, or from the Recycle Bin, until you empty it.</p>`, "Move to Recycle Bin")) return;
     busy(body, "Moving files to the Recycle Bin…");
     host("cl.recycle", { paths: pickedItems.map(i => i.path) });
   };
+}
+
+// ---- Windows leftovers (permanent) ----
+function renderWindows() {
+  const body = $("clPane");
+  if (cl.sysBusy) { busy(body, "Windows' own cleaner is working. This can take several minutes (removing an old Windows can take 10 or more), and its own small window shows progress. You can keep using your PC."); return; }
+  if (!cl.sys) { busy(body, "Measuring Windows leftovers…"); return; }
+  const present = cl.sys.filter(i => i.present && i.bytes !== 0), none = cl.sys.filter(i => !i.present || i.bytes === 0);
+  let html = `<div class="card danger-note"><p><b>These can't go to the Recycle Bin.</b> Windows' own cleaner (the same one as Disk Cleanup) removes the ones you tick, <b>for good</b>. They can't be put back, and Windows will ask for admin rights. Nothing is ticked for you.</p></div>
+    <div class="card"><ul class="rows">${present.map(i => `<li class="row"><input type="checkbox" class="check sy-one" data-id="${h(i.id)}" ${cl.sysPicked.has(i.id) ? "checked" : ""}>
+      <div><div class="nm">${h(i.name)} <span class="chip hot">Can't be undone</span></div><div class="meta">${h(i.what)}</div>${i.warning ? `<div class="warnline">${h(i.warning)}</div>` : ""}</div>
+      <div class="side-r">${h(i.size)}</div></li>`).join("") || `<li class="row norow-check"><p class="empty">No Windows leftovers to remove.</p></li>`}</ul>
+    ${none.length ? `<p class="muted small" style="margin-top:8px">Nothing to remove: ${h(none.map(i => i.name).join(", "))}.</p>` : ""}
+    <p class="muted small" style="margin-top:6px">"At least" means Windows keeps part of it locked, so PitStop can only measure what it's allowed to see.</p></div>`;
+  const picked = cl.sys.filter(i => cl.sysPicked.has(i.id));
+  html += `<div class="bar-actions"><span class="what">${picked.length ? `<b>${plural(picked.length, "item")} ticked</b>` : "Tick what Windows' cleaner should remove."}</span>
+    <button class="btn danger" id="syGo" ${picked.length ? "" : "disabled"}>Remove for good…</button></div>`;
+  body.innerHTML = html;
+  body.querySelectorAll(".sy-one").forEach(c => c.onchange = () => { c.checked ? cl.sysPicked.add(c.dataset.id) : cl.sysPicked.delete(c.dataset.id); renderWindows(); });
+  $("syGo").onclick = async () => {
+    const warns = picked.filter(i => i.warning);
+    if (!await confirmBox("Remove these for good?", `<ul>${picked.map(i => `<li>${h(i.name)} (${h(i.size)})</li>`).join("")}</ul>
+      ${warns.length ? `<p class="warnline"><b>Please read:</b></p><ul>${warns.map(i => `<li class="warnline">${h(i.warning)}</li>`).join("")}</ul>` : ""}
+      <p><b class="hotword">This can't be undone.</b> Not even PitStop's History can put these back. Windows will ask for admin rights next, then its own cleaner does the work.</p>`, "Remove for good", true)) return;
+    cl.sysBusy = true; renderWindows();
+    host("sy.clean", { ids: picked.map(i => i.id) });
+  };
+}
+
+// ---- apps ----
+function appRow(a, removable) {
+  return `<li class="row norow-check"><div><div class="nm">${h(a.name)}${a.sideBySide ? ` <span class="chip keep">Needed by other apps</span>` : ""}</div>
+    <div class="meta">${[a.publisher, a.version ? "version " + a.version : "", a.installed ? "installed " + a.installed : "install date unknown"].filter(Boolean).map(h).join(" · ")}</div></div>
+    <div class="side-r"><span class="muted small">${h(a.size ?? "size unknown")}</span>${removable && !a.sideBySide ? ` <button class="btn ghost small ap-rm" data-id="${h(a.id)}">Remove…</button>` : ""}</div></li>`;
+}
+function renderApps() {
+  const body = $("clPane");
+  if (!cl.apps) { busy(body, "Reading your installed apps…"); return; }
+  const twice = cl.apps.twice.filter(g => !g.keepAll), keep = cl.apps.twice.filter(g => g.keepAll);
+  let html = `<div class="card"><div class="card-h"><h2>Installed more than once</h2></div>
+    ${twice.length ? twice.map(g => `<div class="group-h">${h(g.name)}</div><p class="muted small">${h(g.note)}</p><ul class="rows">${g.apps.map(a => appRow(a, true)).join("")}</ul>`).join("")
+      : `<p class="empty">No apps look installed twice.</p>`}
+    ${keep.length ? `<details class="keepers"><summary>${plural(keep.length, "group")} that look doubled but should stay</summary>${keep.map(g => `<div class="group-h">${h(g.name)}</div><p class="muted small">${h(g.note)}</p><ul class="rows">${g.apps.map(a => appRow(a, false)).join("")}</ul>`).join("")}</details>` : ""}
+  </div>
+  <div class="card"><div class="card-h"><h2>All installed apps <span class="muted small">(${cl.apps.all.length}, biggest first)</span></h2></div>
+    <p class="muted small">Sizes come from Windows; some apps don't tell Windows their size. <b>Remove</b> opens the app's own uninstaller, the same as Settings → Apps.</p>
+    <ul class="rows">${cl.apps.all.slice(0, cl.allShown).map(a => appRow(a, true)).join("")}</ul>
+    ${cl.apps.all.length > cl.allShown ? `<button class="linkish more" id="apMore">Show all ${cl.apps.all.length}</button>` : ""}</div>`;
+  body.innerHTML = html;
+  if ($("apMore")) $("apMore").onclick = () => { cl.allShown = 9999; renderApps(); };
+  body.querySelectorAll(".ap-rm").forEach(b => b.onclick = async () => {
+    const a = cl.apps.all.find(x => x.id === b.dataset.id);
+    if (!await confirmBox(`Remove ${a.name}?`, `<p>PitStop will open <b>${h(a.name)}</b>'s own uninstaller${a.version ? ` (version ${h(a.version)})` : ""}. Follow its steps; you can still cancel there.</p>
+      <p><b class="hotword">PitStop can't undo removing an app.</b> To get it back you'd install it again.</p>`, "Open its uninstaller", true)) return;
+    host("ap.remove", { id: a.id });
+  });
+}
+
+// ================= STORAGE (look only) =================
+const FOLDER_IC = '<svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>';
+const FILE_IC = '<svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>';
+let sx = { drives: [], path: null, level: null, measuring: false, files: 0, where: "" };
+window.PitStopOpenStorage = root => { show("storage"); if (root) sxOpen(root); };
+window.PitStopGoto = v => show(v);
+function sxStart() { host("sx.open", {}); }
+function sxOpen(path, fresh = false) { sx.path = path; sx.measuring = true; sx.files = 0; sx.where = ""; renderStorage(); host("sx.open", { path, fresh }); }
+$("sxRefresh").onclick = () => sx.path ? sxOpen(sx.path, true) : sxStart();
+function crumbs(path) {
+  const parts = path.replace(/\\$/, "").split("\\"), out = [];
+  parts.forEach((p, i) => out.push({ name: i === 0 ? p + "\\" : p, path: i === 0 ? p + "\\" : parts.slice(0, i + 1).join("\\") }));
+  return out;
+}
+function renderStorage() {
+  const body = $("sxBody");
+  let html = `<div class="drives">${window.PitStopDriveHtml(sx.drives, sx.path)}</div>`;
+  if (!sx.path) html += `<p class="muted" style="margin-top:16px">Pick a drive to see which folders take up the most space.</p>`;
+  else {
+    const cr = crumbs(sx.path);
+    html += `<div class="crumbs">${cr.map((c, i) => `<button class="${i === cr.length - 1 ? "cur" : ""}" data-p="${h(c.path)}">${h(c.name)}</button>`).join(`<span class="sep">›</span>`)}</div>`;
+    if (sx.measuring) html += `<div class="card"><div class="loading"><span class="spin"></span><div>Measuring ${h(sx.path)}… <b>${sx.files.toLocaleString()}</b> files counted so far.
+      <div class="muted small">A whole drive can take a minute the first time; after that, going into folders is instant.</div></div></div></div>`;
+    else if (sx.level) {
+      const L = sx.level, top = Math.max(1, ...L.entries.map(e => e.bytes));
+      html += `<div class="card"><div class="sx-head"><div><span class="big">${h(L.size)}</span> <span class="muted">in ${h(sx.path)} · ${L.files.toLocaleString()} files</span></div>
+        <button class="btn ghost small" id="sxExplorer">Open in File Explorer</button></div>
+        ${L.partial ? `<p class="muted small" style="margin-top:4px">Some folders are locked by Windows, so their sizes are "at least" what PitStop could read.</p>` : ""}
+        <ul class="sxrows">${L.entries.map(e => `<li class="sxrow ${e.folder ? "folder" : ""}" data-p="${h(e.path)}" ${e.folder ? `title="Look inside ${h(e.name)}"` : ""}>
+          <span class="ic">${e.folder ? FOLDER_IC : FILE_IC}</span><span class="nm" title="${h(e.path)}">${h(e.name)}</span>
+          <div class="sxbar"><i style="width:${(100 * e.bytes / top).toFixed(1)}%"></i></div>
+          <span class="sz">${e.partial ? "≥ " : ""}${h(e.size)}</span><span class="pc">${L.bytes ? (100 * e.bytes / L.bytes).toFixed(e.bytes / L.bytes < 0.1 ? 1 : 0) : 0}%</span>
+          <button class="linkish open sx-show" data-p="${h(e.path)}">${e.folder ? "Open" : "Show"}</button></li>`).join("") || `<li class="empty">This folder is empty.</li>`}</ul>
+        ${L.more ? `<p class="muted small">…and ${L.more} smaller items.</p>` : ""}</div>`;
+    }
+  }
+  body.innerHTML = html;
+  body.querySelectorAll(".drive").forEach(b => b.onclick = () => sxOpen(b.dataset.root));
+  body.querySelectorAll(".crumbs button").forEach(b => b.onclick = () => sxOpen(b.dataset.p));
+  body.querySelectorAll(".sxrow.folder").forEach(r => r.onclick = e => { if (!e.target.closest(".sx-show")) sxOpen(r.dataset.p); });
+  body.querySelectorAll(".sx-show").forEach(b => b.onclick = () => host("sx.show", { path: b.dataset.p }));
+  if ($("sxExplorer")) $("sxExplorer").onclick = () => host("sx.show", { path: sx.path });
 }
 
 // ================= HISTORY =================
@@ -218,7 +367,7 @@ function renderHistory(items) {
   });
 }
 $("hiUndoAll").onclick = async () => {
-  if (!await confirmBox("Undo everything?", "<p>PitStop will put back every change it has made that can still be undone, newest first: reopen apps, switch startup apps back, and restore files from the Recycle Bin.</p>", "Undo everything")) return;
+  if (!await confirmBox("Undo everything?", "<p>PitStop will put back every change it has made that can still be undone, newest first: reopen apps, switch startup apps back, and restore files from the Recycle Bin.</p><p>Removed apps and Windows leftovers can't be put back.</p>", "Undo everything")) return;
   busy($("hiBody"), "Putting everything back…"); host("hi.undoAll");
 };
 
@@ -232,6 +381,7 @@ function renderSettings(s) {
     <div class="setrow"><div>For how long<div class="meta">Short spikes are normal; this is how long it has to last.</div></div><div><input type="range" id="seMin" min="1" max="15" step="1" value="${s.minutes}"><output id="oMin"></output></div></div>
   </div>
   <div class="card">
+    <div class="setrow"><div><b>Weekly cleanup check</b><div class="meta">Once a week, when your PC is idle and no game is full-screen, PitStop looks for files to clean and tells you if 2 GB or more could be freed. It never removes anything by itself.${s.lastWeeklyCheck ? ` Last check: ${h(s.lastWeeklyCheck)}.` : ""}</div></div><input type="checkbox" class="switch" id="seWeekly" ${s.weeklyCheckOn ? "checked" : ""}></div>
     <div class="setrow"><div><b>Start PitStop with Windows</b><div class="meta">Starts quietly by the clock (about 25 MB of memory) so warnings work from the moment you sign in.</div></div><input type="checkbox" class="switch" id="seStart" ${s.startWithWindows ? "checked" : ""}></div>
   </div>
   <div class="card">
@@ -241,11 +391,12 @@ function renderSettings(s) {
   out();
   const save = (now = false) => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked }), now ? 0 : 400);
+    saveTimer = setTimeout(() => host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked }), now ? 0 : 400);
   };
   ["seCpu", "seMem", "seMin"].forEach(id => $(id).oninput = () => { out(); save(); });
   $("seWarn").onchange = () => save(true);
   $("seStart").onchange = () => save(true);
+  $("seWeekly").onchange = () => save(true);
 }
 
 // ================= messages from PitStop =================
@@ -260,14 +411,23 @@ window.PitStopScreens = {
         st.items = m.items; st.problems.push(...m.problems);
         if (st.queue.length) { host("st.set", st.queue.shift()); break; }
         renderStartup(); toast(st.problems.length ? st.problems.join(" ") : "Done. You can undo this in History.", st.problems.length > 0); break;
-      case "cl.progress": scanRing(m.pct, m.text); break;
-      case "cl.list": cl.items = m.items; cl.folders = m.folders; cl.days = m.days; cl.picked = new Set(); cl.expanded = {}; cl.scanned = true; renderCleanup(); break;
-      case "cl.folders": cl.folders = m.folders; renderCleanupStart(); break;
+      case "cl.progress": cl.pct = m.pct; cl.step = m.text; if (cl.tab === "files") updateRing(); break;
+      case "cl.list": cl.items = m.items; cl.folders = m.folders; cl.days = m.days; cl.picked = new Set(); cl.expanded = {}; cl.scanned = true; cl.scanning = false; renderCleanupAll(); break;
+      case "cl.folders": cl.folders = m.folders; cl.showOptions = true; renderCleanupAll(); break;
+      case "sy.list": cl.sys = m.items; renderCleanupAll(); break;
+      case "sy.done": cl.sysBusy = false; cl.sys = m.items; cl.sysPicked = new Set(); toast(m.note, !m.ok); renderCleanupAll(); break;
+      case "ap.list": cl.apps = m; renderCleanupAll(); break;
+      case "ap.done": toast(m.note, !m.ok); break;
+      case "ov.drives": window.PitStopDrives?.(m.drives); sx.drives = m.drives; break;
+      case "goto": show(m.view); break;
+      case "sx.drives": sx.drives = m.drives; renderStorage(); break;
+      case "sx.progress": if (m.path === sx.path && sx.measuring) { sx.files = m.files; const b = $("sxBody").querySelector(".loading b"); if (b) b.textContent = m.files.toLocaleString(); } break;
+      case "sx.level": if (m.path.toLowerCase().replace(/\\$/, "") !== sx.path.toLowerCase().replace(/\\$/, "")) break; sx.level = m; sx.measuring = false; renderStorage(); break;
       case "cl.done": {
         const left = m.skipped.length;
         toast(`Moved ${plural(m.moved, "file")} (${m.size}) to the Recycle Bin.` + (left ? ` ${left} left alone: ${m.skipped[0].why}` : ""), m.moved === 0);
         const gone = new Set(cl.items.map(i => i.path).filter(p => !m.skipped.some(s => s.path === p) && cl.picked.has(p)));
-        cl.items = cl.items.filter(i => !gone.has(i.path)); cl.picked = new Set(); renderCleanup(); break;
+        cl.items = cl.items.filter(i => !gone.has(i.path)); cl.picked = new Set(); renderCleanupAll(); break;
       }
       case "hi.list": renderHistory(m.items); break;
       case "hi.result": toast(m.note, !m.ok); renderHistory(m.items); loaded.startup = false; break;

@@ -19,6 +19,7 @@
       <a class="nav" data-view="game"><svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>Game mode</a>
       <a class="nav" data-view="startup"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg>Startup</a>
       <a class="nav" data-view="cleanup"><svg viewBox="0 0 24 24"><path d="M14 4l-4 9"/><path d="M6 13h9l2 7H4z"/></svg>Cleanup</a>
+      <a class="nav" data-view="storage"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>Storage</a>
       <a class="nav" data-view="history"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/></svg>History</a>
       <a class="nav" data-view="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</a>
     </nav>
@@ -66,6 +67,11 @@
         <p class="foot" id="listNote">&nbsp;</p>
       </div>
     </section>
+
+    <section class="card drivecard">
+      <div class="card-h"><h2>Drive space</h2><div><button class="btn ghost small" id="ovStorage">See what's using it</button> <button class="btn small" id="ovFree">Free up space</button></div></div>
+      <div class="drives" id="ovDrives"></div>
+    </section>
    </div>
 
    <div class="view" id="v-game">
@@ -82,6 +88,12 @@
    <div class="view" id="v-cleanup">
     <header><div><h1>Cleanup</h1><p class="sub">Find files you probably don't need. What you pick goes to the <b>Recycle Bin</b>, never deleted for good, and can be put back from History.</p></div></header>
     <div id="clBody"></div>
+   </div>
+
+   <div class="view" id="v-storage">
+    <header><div><h1>Storage</h1><p class="sub">What's taking up space, folder by folder, biggest first. Click a folder to look inside. Looking changes nothing.</p></div>
+      <button class="btn ghost" id="sxRefresh">Measure again</button></header>
+    <div id="sxBody"><div class="loading"><span class="spin"></span>Reading your drives…</div></div>
    </div>
 
    <div class="view" id="v-history">

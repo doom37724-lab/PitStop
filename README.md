@@ -13,7 +13,7 @@ Most "PC booster" apps hide what they change, show scary made-up numbers, and ca
 
 - **Look first.** Every screen only reads your PC until you tick something and confirm a box that lists exactly what will happen.
 - **Undo everything.** Every change is written to a History list *before* it's made, and one click puts it back.
-- **Recycle Bin only** for your files: nothing of yours is ever deleted for good.
+- **Recycle Bin only** for your files: nothing of yours is ever deleted for good. The only permanent removals are Windows' own leftovers, which you tick one by one past a red "can't be undone" warning.
 - **No registry "cleaners", no switching off Windows security or updates, no virus scans, no fake numbers.** If PitStop can't tell something, it says so.
 - **Nothing is sent online.**
 - **Light:** about 3% of one CPU core with the window open, and about 25 MB of memory while it waits by the clock.
@@ -24,7 +24,9 @@ Most "PC booster" apps hide what they change, show scary made-up numbers, and ca
 | **What's slow** | Live CPU, memory, disk and graphics card gauges, plus the top programs in plain words ("Chrome is using 3.1 GB of memory"). |
 | **Game mode** | Suggests heavy background apps (browsers, launchers, cloud sync, RGB tools), you tick which to close, it remembers your picks. **Back to normal** reopens them. |
 | **Startup** | Apps that start with Windows, what each one is and whether it's needed. Switching one off works exactly like Task Manager. |
-| **Cleanup** | Old temp files, old downloads, leftover installers and duplicate files, to the Recycle Bin. Program and game folders are always left alone. |
+| **Cleanup** | One page that says how much you could free up. **Your files:** old temp files, old downloads, leftover installers, big old files and duplicates on every drive, all to the Recycle Bin. Program, game, mod and code-project folders are always left alone. **Windows leftovers:** an old Windows copy (Windows.old), old update files, crash dumps and more, removed by Windows' own cleaner, clearly marked "can't be undone", and never ticked for you. **Apps:** apps that look installed twice, plus every installed app by size. Remove opens the app's own uninstaller. |
+| **Storage** | Like File Explorer, but with folder sizes: every drive, folders biggest first in GB and %, click to go inside. |
+| **Weekly check** | Once a week, when your PC is idle and no game is full-screen, a note tells you if 2 GB or more could be freed. It never removes anything by itself. |
 | **History** | Every change, with **Undo** and **Undo everything**. |
 | **By the clock** | Warns you when one app hogs your CPU or memory for a few minutes. |
 

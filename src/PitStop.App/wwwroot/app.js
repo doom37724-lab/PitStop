@@ -105,6 +105,25 @@ function onSnapshot(s) {
   if (!analyze.classList.contains("done")) { analyzing(100, "Done"); setTimeout(() => analyze.classList.add("done"), 450); }
 }
 
+// ---- drive space card ----
+const pctUsed = d => 100 * (d.total - d.free) / d.total;
+window.PitStopDriveHtml = (drives, onPath) => drives.map(d => {
+  const u = pctUsed(d);
+  return `<button class="drive${onPath && onPath.toUpperCase().startsWith(d.name.toUpperCase()) ? " on" : ""}" data-root="${esc(d.name)}\\">
+    <div class="dn">${esc(d.name)} <span>${esc(d.label)}</span></div>
+    <div class="dbar ${u >= 95 ? "hot" : u >= 85 ? "warn" : ""}"><i style="width:${u.toFixed(1)}%"></i></div>
+    <div class="df"><b>${esc(d.freeText)} free</b> of ${esc(d.totalText)}</div></button>`;
+}).join("");
+window.PitStopDrives = drives => {
+  const el = document.getElementById("ovDrives");
+  el.innerHTML = window.PitStopDriveHtml(drives);
+  el.querySelectorAll(".drive").forEach(b => b.onclick = () => window.PitStopOpenStorage?.(b.dataset.root));
+};
+document.getElementById("ovStorage").onclick = () => window.PitStopOpenStorage?.();
+document.getElementById("ovFree").onclick = () => window.PitStopGoto?.("cleanup");
+setInterval(() => window.chrome?.webview?.postMessage({ type: "ov.drives" }), 60000);
+window.chrome?.webview?.postMessage({ type: "ov.drives" });
+
 analyzing(8);
 if (window.chrome && chrome.webview) {
   chrome.webview.addEventListener("message", e => {

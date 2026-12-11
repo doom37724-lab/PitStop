@@ -7,6 +7,12 @@ public sealed record CleanupItem(string Path, string Category, long Size, string
 
 public sealed record CleanupFolders(string Temp, string Downloads, IReadOnlyList<string> DuplicateFolders)
 {
+    /// <summary>Drives to look across for big old files and duplicates (empty = don't). Defaults to every fixed drive.</summary>
+    public IReadOnlyList<string> Drives { get; init; } = [];
+
+    public static IReadOnlyList<string> FixedDrives() =>
+        DriveInfo.GetDrives().Where(d => { try { return d.DriveType == DriveType.Fixed && d.IsReady; } catch { return false; } }).Select(d => d.RootDirectory.FullName).ToList();
+
     public static CleanupFolders Default(IReadOnlyList<string>? duplicateFolders = null)
     {
         var downloads = KnownFolder.Downloads();
@@ -24,9 +30,15 @@ public sealed class Cleanup(History history) : IUndoer
     public const string ChangeKind = "cleanup";
     public string Kind => ChangeKind;
 
-    public const string Temp = "Old temporary files", OldDownloads = "Old downloads", Installers = "Leftover installers", Duplicates = "Duplicate files";
+    public const string Temp = "Old temporary files", OldDownloads = "Old downloads", Installers = "Leftover installers", Duplicates = "Duplicate files",
+        BigOld = "Big old files";
     static readonly string[] InstallerExt = [".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle"];
-    const long MinDuplicateSize = 1024 * 1024;
+    const long MinDuplicateSize = 1024 * 1024;           // in Downloads / Desktop / folders the owner added
+    const long MinDriveDuplicateSize = 10 * 1024 * 1024; // across whole drives
+    const long MinBigFile = 500L * 1024 * 1024;
+    const int BigFileDays = 180;
+    /// <summary>Big files that are in use even when they look untouched (virtual PCs, mail stores): never listed as "big old".</summary>
+    static readonly string[] InUseExt = [".vhd", ".vhdx", ".vmdk", ".vdi", ".qcow2", ".avhdx", ".pst", ".ost", ".sparsebundle"];
 
     /// <summary>Look only. Progress reports real steps (0-100) with a plain sentence.</summary>
     public List<CleanupItem> Scan(CleanupFolders f, int downloadsOlderThanDays, int tempOlderThanDays = 7,
@@ -56,23 +68,47 @@ public sealed class Cleanup(History history) : IUndoer
                 items.Add(new(file.FullName, OldDownloads, file.Length, $"Downloaded {Days(age)} ago", Cloud(file), null));
         }
 
-        progress?.Report((55, "Looking for duplicate files…"));
-        items.AddRange(FindDuplicates(f.DuplicateFolders, progress, ct));
+        progress?.Report((40, "Looking in the folders you picked…"));
+        var candidates = f.DuplicateFolders.Where(Directory.Exists).SelectMany(d => UserFiles(d, ct)).Where(fi => fi.Length >= MinDuplicateSize).ToList();
+
+        // every drive: big files nobody changed in a long time, and big duplicates
+        var listed = items.Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (int d = 0; d < f.Drives.Count; d++)
+        {
+            var drive = f.Drives[d];
+            int seen = 0;
+            foreach (var fi in DriveFiles(drive, ct))
+            {
+                if (++seen % 2000 == 0) progress?.Report((40 + 30 * d / f.Drives.Count, $"Looking across drive {drive.TrimEnd('\\')} ({seen:N0} files so far)…"));
+                if (fi.Length >= MinDriveDuplicateSize) candidates.Add(fi);
+                if (fi.Length < MinBigFile || listed.Contains(fi.FullName) || InUseExt.Contains(fi.Extension, StringComparer.OrdinalIgnoreCase)) continue;
+                var changed = fi.LastWriteTime > fi.CreationTime ? fi.LastWriteTime : fi.CreationTime;
+                var age = now - changed;
+                if (age.TotalDays >= BigFileDays)
+                    items.Add(new(fi.FullName, BigOld, fi.Length, $"Not changed for {Days(age)}. PitStop can't tell when it was last opened.", Cloud(fi), null));
+            }
+        }
+
+        progress?.Report((70, "Looking for duplicate files…"));
+        var dups = FindDuplicates(candidates, progress, ct).ToList();
+        var dupPaths = dups.Select(x => x.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        items.RemoveAll(i => i.Category == BigOld && dupPaths.Contains(i.Path));   // a big duplicate is shown once, as a duplicate
+        items.AddRange(dups);
         progress?.Report((100, "Done"));
         return items;
     }
 
-    IEnumerable<CleanupItem> FindDuplicates(IReadOnlyList<string> folders, IProgress<(int, string)>? progress, CancellationToken ct)
+    IEnumerable<CleanupItem> FindDuplicates(IEnumerable<FileInfo> candidates, IProgress<(int, string)>? progress, CancellationToken ct)
     {
-        var files = folders.Where(Directory.Exists).SelectMany(d => UserFiles(d, ct))
-            .Where(fi => fi.Length >= MinDuplicateSize && !IsCloudOnly(fi))   // never open online-only cloud files (it would download them)
+        var files = candidates
+            .Where(fi => !IsCloudOnly(fi))   // never open online-only cloud files (it would download them)
             .DistinctBy(fi => fi.FullName, StringComparer.OrdinalIgnoreCase)
             .GroupBy(fi => fi.Length).Where(g => g.Count() > 1).ToList();
         int done = 0;
         foreach (var sameSize in files)
         {
             ct.ThrowIfCancellationRequested();
-            progress?.Report((55 + 44 * done++ / Math.Max(1, files.Count), $"Comparing files ({done} of {files.Count} groups)…"));
+            progress?.Report((70 + 29 * done++ / Math.Max(1, files.Count), $"Comparing files ({done} of {files.Count} groups)…"));
             // quick check first (start + end of the file), full read only for files that still look the same
             var maybe = sameSize.GroupBy(QuickHash).Where(g => g.Key is not null && g.Count() > 1).SelectMany(g => g);
             foreach (var same in maybe.GroupBy(Hash).Where(g => g.Key is not null && g.Count() > 1))
@@ -175,8 +211,48 @@ public sealed class Cleanup(History history) : IUndoer
         }
     }
 
-    static readonly string[] ProgramExt = [".exe", ".dll", ".pak", ".sys"];
-    static readonly HashSet<string> SkipFolderNames = new(StringComparer.OrdinalIgnoreCase) { "node_modules", "steamapps", "Games", "Program Files", "AppData" };
+    /// <summary>
+    /// Every file on a drive that could be the owner's, skipping: Windows and program folders, AppData, the Recycle Bin,
+    /// program/game folders (.exe/.dll inside), project folders (code, game projects, Obsidian vaults), hidden and system folders.
+    /// </summary>
+    public static IEnumerable<FileInfo> DriveFiles(string root, CancellationToken ct)
+    {
+        if (!Directory.Exists(root)) yield break;
+        var opts = new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint };
+        var stack = new Stack<(DirectoryInfo dir, bool isRoot)>();
+        stack.Push((new DirectoryInfo(root), true));
+        while (stack.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (dir, isRoot) = stack.Pop();
+            List<FileInfo> files; List<DirectoryInfo> subs;
+            try { files = dir.EnumerateFiles("*", opts).ToList(); subs = dir.EnumerateDirectories("*", opts).ToList(); }
+            catch { continue; }
+            if (!isRoot && IsHandsOff(files, subs)) continue;
+            foreach (var fi in files) yield return fi;
+            foreach (var sub in subs)
+                if (!sub.Name.StartsWith('.') && !sub.Name.StartsWith('$') && (sub.Attributes & FileAttributes.Hidden) == 0
+                    && !SkipFolderNames.Contains(sub.Name) && !DriveSkipNames.Contains(sub.Name))
+                    stack.Push((sub, false));
+        }
+    }
+
+    /// <summary>A program/game folder or a project folder: PitStop never suggests removing anything inside it.</summary>
+    public static bool IsHandsOff(List<FileInfo> files, List<DirectoryInfo> subs) =>
+        files.Any(fi => ProgramExt.Contains(fi.Extension, StringComparer.OrdinalIgnoreCase) || ProjectFiles.Contains(fi.Name) || ProjectExt.Contains(fi.Extension, StringComparer.OrdinalIgnoreCase))
+        || subs.Any(d => ProjectDirs.Contains(d.Name));
+
+    /// <summary>Programs, game files, mods, scripts and AI model files: a folder holding any of these belongs to a program, game or tool.</summary>
+    static readonly string[] ProgramExt = [".exe", ".dll", ".pak", ".sys", ".jar", ".py", ".ps1", ".bat", ".cmd", ".onnx", ".gguf", ".safetensors", ".ckpt", ".pth", ".pt"];
+    static readonly HashSet<string> SkipFolderNames = new(StringComparer.OrdinalIgnoreCase)
+        { "node_modules", "steamapps", "Games", "Program Files", "AppData", "SteamLibrary", "Epic Games", "XboxGames", "GOG Games", "Riot Games", "WindowsApps", "curseforge", ".minecraft", "Modrinth", "PrismLauncher", "mods", "LM Studio", ".lmstudio", "models", "My Games", "Saved Games" };
+    static readonly HashSet<string> DriveSkipNames = new(StringComparer.OrdinalIgnoreCase)
+        { "Windows", "Windows.old", "Program Files (x86)", "ProgramData", "System Volume Information", "Recovery", "PerfLogs", "Config.Msi",
+          "MSOCache", "OneDriveTemp", "Intel", "AMD", "NVIDIA", "Drivers", "inetpub", "msys64", "cygwin64", "Python", "venv", ".venv", "__pycache__" };
+    static readonly HashSet<string> ProjectFiles = new(StringComparer.OrdinalIgnoreCase)
+        { "project.godot", "package.json", "Cargo.toml", "pyproject.toml", "go.mod", "CMakeLists.txt", "pom.xml", "build.gradle", "Makefile" };
+    static readonly string[] ProjectExt = [".sln", ".slnx", ".csproj", ".uproject"];
+    static readonly HashSet<string> ProjectDirs = new(StringComparer.OrdinalIgnoreCase) { ".git", ".obsidian", ".godot", ".vs", ".idea", "ProjectSettings" };
 
     static DateTime Newest(FileInfo f) => new[] { f.LastWriteTime, f.CreationTime, f.LastAccessTime }.Max();
 

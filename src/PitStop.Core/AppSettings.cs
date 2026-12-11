@@ -17,6 +17,9 @@ public sealed record AppSettings
     public int DownloadsAgeDays { get; init; } = 90;
     /// <summary>Folders to look for duplicates in; empty = Downloads + Desktop.</summary>
     public List<string> DuplicateFolders { get; init; } = [];
+    /// <summary>Weekly look for files to clean, by the clock, when the PC is idle. Never removes anything.</summary>
+    public bool WeeklyCheckOn { get; init; } = true;
+    public DateTime? LastWeeklyCheck { get; init; }
 
     public HogLimits ToLimits() => new(CpuLimit, MemoryLimit, Minutes, CooldownMinutes);
 
