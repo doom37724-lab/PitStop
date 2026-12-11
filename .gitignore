@@ -490,3 +490,4 @@ dist/
 docs/private-screenshots/
 docs/screenshots/ui/
 docs/screenshots/06-all-screens.png
+tests/TestApp/bin/

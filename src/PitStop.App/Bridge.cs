@@ -190,8 +190,11 @@ sealed class Bridge
             case "ap.remove":
             {
                 var id = m.TryGetProperty("id", out var i) ? i.GetString() ?? "" : "";
-                var (change, ok, note) = _apps.Uninstall(id);
-                Send("ap.done", new { ok, note, change = ChangeView(change) });
+                long freeBefore = FreeSpaceAll();
+                var r = _apps.Remove(id);
+                long freed = Math.Max(0, FreeSpaceAll() - freeBefore);
+                if (r.Removed) _storage.Forget();
+                Send("ap.done", new { ok = r.Ok, removed = r.Removed, id, note = r.Note + (r.Removed && freed > 0 ? $" About {Explain.Bytes(freed)} is free again." : ""), change = ChangeView(r.Change) });
                 break;
             }
 
@@ -200,7 +203,10 @@ sealed class Bridge
             {
                 var path = m.TryGetProperty("path", out var p) ? p.GetString() : null;
                 if (m.TryGetProperty("fresh", out var fr) && fr.GetBoolean()) _storage.Forget();
-                if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) { Send("sx.drives", new { drives = DrivesView() }); break; }
+                var requested = path;
+                // the folder may have gone (an uninstaller removed it): step up to the nearest folder that still exists
+                while (!string.IsNullOrEmpty(path) && !Directory.Exists(path)) path = Path.GetDirectoryName(path.TrimEnd('\\'));
+                if (string.IsNullOrEmpty(path)) { Send("sx.drives", new { drives = DrivesView() }); break; }
                 var cts = new CancellationTokenSource();
                 Interlocked.Exchange(ref _storageCts, cts)?.Cancel();
                 var old = Thread.CurrentThread.Priority;
@@ -209,10 +215,15 @@ sealed class Bridge
                 {
                     var progress = new ThrottledFiles(v => Send("sx.progress", new { path, files = v.files, where = v.where }));
                     var level = _storage.Open(path, progress, cts.Token);
+                    // folders that belong to exactly one installed app get an Uninstall button
+                    var byFolder = _apps.List().Where(a => a.Location is not null && !InstalledApps.IsSideBySide(a.Name) && a.Name != "PitStop")
+                        .GroupBy(a => a.Location!, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
+                        .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+                    object? AppFor(string p) => byFolder.TryGetValue(p.TrimEnd('\\'), out var a) ? new { a.Id, a.Name, a.Version, quiet = InstalledApps.PlanFor(a).Quiet, how = InstalledApps.PlanFor(a).How } : null;
                     Send("sx.level", new
                     {
-                        level.Path, level.Bytes, size = Explain.Bytes(level.Bytes), level.Files, level.Partial,
-                        entries = level.Entries.Take(300).Select(e => new { e.Name, e.Path, folder = e.IsFolder, e.Bytes, size = Explain.Bytes(e.Bytes), e.Files, e.Partial }),
+                        level.Path, requested, level.Bytes, size = Explain.Bytes(level.Bytes), level.Files, level.Partial, app = AppFor(level.Path),
+                        entries = level.Entries.Take(300).Select(e => new { e.Name, e.Path, folder = e.IsFolder, e.Bytes, size = Explain.Bytes(e.Bytes), e.Files, e.Partial, app = e.IsFolder ? AppFor(e.Path) : null }),
                         more = Math.Max(0, level.Entries.Count - 300),
                     });
                 }
@@ -368,6 +379,9 @@ sealed class Bridge
         }).ToArray();
     }
 
+    static long FreeSpaceAll() =>
+        DriveInfo.GetDrives().Sum(d => { try { return d.DriveType == DriveType.Fixed && d.IsReady ? d.AvailableFreeSpace : 0; } catch { return 0; } });
+
     static long FreeSpace() { try { return new DriveInfo(Path.GetPathRoot(Environment.SystemDirectory)!).AvailableFreeSpace; } catch { return 0; } }
 
     static object[] DrivesView() =>
@@ -378,7 +392,8 @@ sealed class Bridge
     static object AppView(InstalledApp a) => new
     {
         a.Id, a.Name, a.Publisher, a.Version, installed = a.Installed?.ToString("d MMM yyyy"), bytes = a.Bytes, size = a.Bytes is long b ? Explain.Bytes(b) : null,
-        a.PerUser, sideBySide = InstalledApps.IsSideBySide(a.Name),
+        a.PerUser, sideBySide = InstalledApps.IsSideBySide(a.Name) || a.Name == "PitStop", a.Location,
+        quiet = a.Uninstall is not null && InstalledApps.PlanFor(a).Quiet,
     };
 
     static object? ChangeView(Change? c) => c is null ? null : new

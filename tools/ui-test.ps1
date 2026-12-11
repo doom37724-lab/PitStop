@@ -1,6 +1,7 @@
 # Click-through test of every PitStop screen, using ONLY test items it makes itself:
 #  - a dummy app that uses 600 MB (for game mode to suggest and close),
 #  - a made-up startup entry "PitStopTest-UI" (switched off, then back on),
+#  - a made-up app "PitStop Test App" (installed into the test folder, then removed with one-click Uninstall),
 #  - three made-up "old" files in %TEMP%\PitStopUITest (recycled, then restored).
 # Uses its own data folder, so your real PitStop history and settings are not touched.
 # Run: powershell -ExecutionPolicy Bypass -File tools\ui-test.ps1
@@ -25,6 +26,12 @@ foreach ($n in "old-a.log", "old-b.tmp", "old-c.dat") {
   $p = "$work\old\$n"; [IO.File]::WriteAllBytes($p, [byte[]]::new(2MB + (Get-Random -Max 1000)))
   $f = Get-Item $p; $f.CreationTime = $old; $f.LastWriteTime = $old; $f.LastAccessTime = $old
 }
+# made-up installed app (per-user, inside the test folder) for the one-click uninstall test
+$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+& $iscc /Q (Join-Path $repo "tests\TestApp\TestApp.iss") | Out-Null
+Start-Process (Join-Path $repo "tests\TestApp\bin\PitStopTestApp-Setup.exe") -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /DIR=`"$work\apps\PitStopTestApp`"" -Wait
+$testKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{3C1F7A52-9B0E-4D6A-8E21-7F5B0C9D1A44}_is1"
+"Test app installed: " + (Test-Path $testKey)
 # made-up startup entry
 New-ItemProperty -Path $run -Name "PitStopTest-UI" -Value "`"$dummy`" --from-startup" -PropertyType String -Force | Out-Null
 # memory-hungry dummy app
@@ -33,7 +40,7 @@ Start-Sleep 3
 
 $env:PITSTOP_DATA_DIR = "$work\data"; $env:PITSTOP_SHOTS = $shots; $env:PITSTOP_TEST_JS = Join-Path $PSScriptRoot "ui-test.js"
 $p = Start-Process $exe -PassThru
-if (-not $p.WaitForExit(240000)) { "PitStop test timed out"; $p | Stop-Process }
+if (-not $p.WaitForExit(420000)) { "PitStop test timed out"; $p | Stop-Process }
 Remove-Item Env:PITSTOP_DATA_DIR, Env:PITSTOP_SHOTS, Env:PITSTOP_TEST_JS
 
 "--- test log ---"; Get-Content "$shots\test-log.txt" -ErrorAction SilentlyContinue
@@ -41,11 +48,13 @@ Remove-Item Env:PITSTOP_DATA_DIR, Env:PITSTOP_SHOTS, Env:PITSTOP_TEST_JS
 "Test files back in place: " + (@(Get-ChildItem "$work\old" -File).Count -eq 3)
 $sw = (Get-ItemProperty $approved -ErrorAction SilentlyContinue)."PitStopTest-UI"
 "Test startup entry switched back on: " + (($null -eq $sw) -or (($sw[0] -band 1) -eq 0))
+"Test app removed by one-click uninstall: " + (-not (Test-Path $testKey) -and -not (Test-Path "$work\apps\PitStopTestApp\readme.txt"))
 "Dummy app reopened by Back to normal: " + [bool](Get-Process PitStopDummy -ErrorAction SilentlyContinue)
 
 # tidy up everything the test made
 Get-Process PitStopDummy -ErrorAction SilentlyContinue | Stop-Process
 Remove-ItemProperty -Path $run -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path $approved -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
+if (Test-Path $testKey) { $u = (Get-ItemProperty $testKey).UninstallString.Trim('"'); Start-Process $u -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES" -Wait }
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 "Tidied up."

@@ -105,6 +105,22 @@
     if (firstFolder) { firstFolder.click(); await until(() => !sx.measuring && sx.level && sx.level.path !== small.name + "\\", 60000, "inside folder"); await sleep(200); await shot("11g-storage-folder"); }
     log("storage: " + small.name + " measured, " + sx.level.size);
 
+    // ---- One-click uninstall of the made-up test app, from Storage ----
+    await until(() => cl.apps, 30000, "apps list");
+    const testApp = cl.apps.all.find(a => a.name.startsWith("PitStop Test App"));
+    if (!testApp || !testApp.location) throw new Error("test app not found or has no folder");
+    const parent = testApp.location.replace(/\\[^\\]+$/, "");
+    sxOpen(parent);
+    await until(() => !sx.measuring && sx.level && document.querySelector(".sx-un"), 60000, "Uninstall button in Storage");
+    await shot("11h-storage-uninstall-button");
+    document.querySelector(".sx-un").click();
+    await confirmYes("11i-uninstall-confirm");
+    await shot("11j-uninstalling");
+    await until(() => removing === null, 120000, "uninstall to finish");
+    log("uninstall: " + el("toast").textContent);
+    await until(() => !sx.measuring && sx.level && !document.querySelector(".sx-un"), 60000, "storage refreshed without the app");
+    await shot("11k-after-uninstall");
+
     // ---- History: undo everything ----
     await go("history");
     await until(() => document.querySelector(".hist"), 20000, "history list");
@@ -123,6 +139,8 @@
   } catch (e) {
     log("FAIL: " + e.message);
     try { await shot("zz-fail"); } catch { }
+    // always put the test changes back, even after a failure
+    try { el("modal").hidden = true; await go("history"); await sleep(800); el("hiUndoAll").click(); await confirmYes(); log("undo all after failure: " + await waitToast()); } catch (e2) { log("undo after failure failed: " + e2.message); }
   }
   chrome.webview.postMessage({ type: "test.quit" });
 })();

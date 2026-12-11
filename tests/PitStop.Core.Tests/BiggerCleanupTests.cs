@@ -82,3 +82,29 @@ public class BiggerCleanupTests
         finally { Directory.Delete(root, true); }
     }
 }
+
+public class UninstallTests
+{
+    static InstalledApp App(string name, string? loc, string uninstall = "x.exe") => new(name, name, null, "1.0", null, null, uninstall, true, InstalledApps.GroupName(name)) { Location = loc };
+
+    [Fact]
+    public void Shared_folders_dont_belong_to_one_app()
+    {
+        var locs = new[] { @"C:\games", @"C:\games\Other Game", @"C:\Program Files\7-Zip", @"C:\Spotify" };
+        Assert.False(InstalledApps.OwnsFolder(App("Grand Theft Auto VI", @"C:\games"), locs));          // another app lives inside it
+        Assert.False(InstalledApps.OwnsFolder(App("Grand Theft Auto VI", @"C:\stuff"), [@"C:\stuff"]));  // right under the drive, name doesn't match
+        Assert.True(InstalledApps.OwnsFolder(App("Spotify 1.2", @"C:\Spotify"), locs));
+        Assert.True(InstalledApps.OwnsFolder(App("7-Zip 26.05 (x64)", @"C:\Program Files\7-Zip"), locs));
+    }
+
+    [Fact]
+    public void Quiet_plans_for_msi_and_own_quiet_command_steam_asks()
+    {
+        var msi = InstalledApps.PlanFor(App("A", null, "MsiExec.exe /I{12345678-1234-1234-1234-123456789012}"));
+        Assert.True(msi.Quiet); Assert.Equal("/X{12345678-1234-1234-1234-123456789012} /qn /norestart", msi.Args);
+        var own = InstalledApps.PlanFor(App("B", null, "\"C:\\nope\\uninstall.exe\"") with { QuietUninstall = "\"C:\\nope\\uninstall.exe\" /quiet" });
+        Assert.True(own.Quiet); Assert.Equal("/quiet", own.Args);
+        var steam = InstalledApps.PlanFor(App("C", null, "\"C:\\Program Files (x86)\\Steam\\steam.exe\" steam://uninstall/123"));
+        Assert.False(steam.Quiet);
+    }
+}

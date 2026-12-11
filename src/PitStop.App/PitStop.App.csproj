@@ -15,7 +15,7 @@
     <Product>PitStop</Product>
     <AssemblyTitle>PitStop</AssemblyTitle>
     <Description>PitStop</Description>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PitStop.Core\PitStop.Core.csproj" />

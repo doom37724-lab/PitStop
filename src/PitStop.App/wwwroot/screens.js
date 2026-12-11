@@ -277,7 +277,7 @@ function renderWindows() {
 function appRow(a, removable) {
   return `<li class="row norow-check"><div><div class="nm">${h(a.name)}${a.sideBySide ? ` <span class="chip keep">Needed by other apps</span>` : ""}</div>
     <div class="meta">${[a.publisher, a.version ? "version " + a.version : "", a.installed ? "installed " + a.installed : "install date unknown"].filter(Boolean).map(h).join(" · ")}</div></div>
-    <div class="side-r"><span class="muted small">${h(a.size ?? "size unknown")}</span>${removable && !a.sideBySide ? ` <button class="btn ghost small ap-rm" data-id="${h(a.id)}">Remove…</button>` : ""}</div></li>`;
+    <div class="side-r"><span class="muted small">${h(a.size ?? "size unknown")}</span>${removable && !a.sideBySide ? ` <button class="btn ghost small danger-ghost ap-rm" data-id="${h(a.id)}">Uninstall</button>` : ""}</div></li>`;
 }
 function renderApps() {
   const body = $("clPane");
@@ -289,17 +289,33 @@ function renderApps() {
     ${keep.length ? `<details class="keepers"><summary>${plural(keep.length, "group")} that look doubled but should stay</summary>${keep.map(g => `<div class="group-h">${h(g.name)}</div><p class="muted small">${h(g.note)}</p><ul class="rows">${g.apps.map(a => appRow(a, false)).join("")}</ul>`).join("")}</details>` : ""}
   </div>
   <div class="card"><div class="card-h"><h2>All installed apps <span class="muted small">(${cl.apps.all.length}, biggest first)</span></h2></div>
-    <p class="muted small">Sizes come from Windows; some apps don't tell Windows their size. <b>Remove</b> opens the app's own uninstaller, the same as Settings → Apps.</p>
+    <p class="muted small">Sizes come from Windows; some apps don't tell Windows their size. <b>Uninstall</b> removes the app by itself when it can (no clicking through its uninstaller), or opens its own uninstaller when it can't.</p>
     <ul class="rows">${cl.apps.all.slice(0, cl.allShown).map(a => appRow(a, true)).join("")}</ul>
     ${cl.apps.all.length > cl.allShown ? `<button class="linkish more" id="apMore">Show all ${cl.apps.all.length}</button>` : ""}</div>`;
   body.innerHTML = html;
   if ($("apMore")) $("apMore").onclick = () => { cl.allShown = 9999; renderApps(); };
-  body.querySelectorAll(".ap-rm").forEach(b => b.onclick = async () => {
-    const a = cl.apps.all.find(x => x.id === b.dataset.id);
-    if (!await confirmBox(`Remove ${a.name}?`, `<p>PitStop will open <b>${h(a.name)}</b>'s own uninstaller${a.version ? ` (version ${h(a.version)})` : ""}. Follow its steps; you can still cancel there.</p>
-      <p><b class="hotword">PitStop can't undo removing an app.</b> To get it back you'd install it again.</p>`, "Open its uninstaller", true)) return;
-    host("ap.remove", { id: a.id });
-  });
+  body.querySelectorAll(".ap-rm").forEach(b => b.onclick = () => uninstallApp(cl.apps.all.find(x => x.id === b.dataset.id)));
+}
+
+// ================= ONE-CLICK UNINSTALL (used by Storage and Cleanup → Apps) =================
+let removing = null;
+async function uninstallApp(app) {
+  if (removing) { toast(`Still removing ${removing}…`); return; }
+  const quiet = app.quiet;
+  if (!await confirmBox(`Uninstall ${app.name}?`, `<p>${quiet
+      ? `PitStop will remove <b>${h(app.name)}</b>${app.version && !app.name.includes(app.version) ? ` (version ${h(app.version)})` : ""} by itself, quietly: no clicking through its uninstaller.`
+      : `<b>${h(app.name)}</b> can't be removed quietly, so PitStop will open its own uninstaller (${h(app.how || "its normal uninstaller")}). Follow its steps there.`}</p>
+    <p>If it was installed for everyone on this PC, Windows will ask for admin rights first.</p>
+    <p><b class="hotword">This can't be undone.</b> To get it back you'd install it again. Your saves and settings usually stay, but some apps remove them too.</p>`, "Uninstall", true)) return;
+  removing = app.name;
+  showRemoving(app.name, quiet);
+  host("ap.remove", { id: app.id });
+}
+function showRemoving(name, quiet) {
+  let bar = $("rmBar");
+  if (!bar) { bar = document.createElement("div"); bar.id = "rmBar"; bar.className = "rmbar"; document.body.appendChild(bar); }
+  bar.innerHTML = `<span class="spin"></span>${quiet ? `Removing <b>${h(name)}</b>… you can keep using your PC.` : `Opening ${h(name)}'s uninstaller…`}`;
+  bar.hidden = false;
 }
 
 // ================= STORAGE (look only) =================
@@ -328,20 +344,22 @@ function renderStorage() {
     else if (sx.level) {
       const L = sx.level, top = Math.max(1, ...L.entries.map(e => e.bytes));
       html += `<div class="card"><div class="sx-head"><div><span class="big">${h(L.size)}</span> <span class="muted">in ${h(sx.path)} · ${L.files.toLocaleString()} files</span></div>
-        <button class="btn ghost small" id="sxExplorer">Open in File Explorer</button></div>
+        <div>${L.app ? `<button class="btn small danger" id="sxUnHere">Uninstall ${h(L.app.name)}</button> ` : ""}<button class="btn ghost small" id="sxExplorer">Open in File Explorer</button></div></div>
         ${L.partial ? `<p class="muted small" style="margin-top:4px">Some folders are locked by Windows, so their sizes are "at least" what PitStop could read.</p>` : ""}
         <ul class="sxrows">${L.entries.map(e => `<li class="sxrow ${e.folder ? "folder" : ""}" data-p="${h(e.path)}" ${e.folder ? `title="Look inside ${h(e.name)}"` : ""}>
-          <span class="ic">${e.folder ? FOLDER_IC : FILE_IC}</span><span class="nm" title="${h(e.path)}">${h(e.name)}</span>
+          <span class="ic">${e.folder ? FOLDER_IC : FILE_IC}</span><span class="nm" title="${h(e.path)}">${h(e.name)}${e.app ? `<div class="appline">App: ${h(e.app.name)}</div>` : ""}</span>
           <div class="sxbar"><i style="width:${(100 * e.bytes / top).toFixed(1)}%"></i></div>
           <span class="sz">${e.partial ? "≥ " : ""}${h(e.size)}</span><span class="pc">${L.bytes ? (100 * e.bytes / L.bytes).toFixed(e.bytes / L.bytes < 0.1 ? 1 : 0) : 0}%</span>
-          <button class="linkish open sx-show" data-p="${h(e.path)}">${e.folder ? "Open" : "Show"}</button></li>`).join("") || `<li class="empty">This folder is empty.</li>`}</ul>
+          <span class="acts">${e.app ? `<button class="btn ghost small danger-ghost sx-un" data-p="${h(e.path)}">Uninstall</button>` : ""}<button class="linkish open sx-show" data-p="${h(e.path)}">${e.folder ? "Open" : "Show"}</button></span></li>`).join("") || `<li class="empty">This folder is empty.</li>`}</ul>
         ${L.more ? `<p class="muted small">…and ${L.more} smaller items.</p>` : ""}</div>`;
     }
   }
   body.innerHTML = html;
   body.querySelectorAll(".drive").forEach(b => b.onclick = () => sxOpen(b.dataset.root));
   body.querySelectorAll(".crumbs button").forEach(b => b.onclick = () => sxOpen(b.dataset.p));
-  body.querySelectorAll(".sxrow.folder").forEach(r => r.onclick = e => { if (!e.target.closest(".sx-show")) sxOpen(r.dataset.p); });
+  body.querySelectorAll(".sxrow.folder").forEach(r => r.onclick = e => { if (!e.target.closest(".sx-show, .sx-un")) sxOpen(r.dataset.p); });
+  body.querySelectorAll(".sx-un").forEach(b => b.onclick = () => uninstallApp(sx.level.entries.find(x => x.path === b.dataset.p).app));
+  if ($("sxUnHere")) $("sxUnHere").onclick = () => uninstallApp(sx.level.app);
   body.querySelectorAll(".sx-show").forEach(b => b.onclick = () => host("sx.show", { path: b.dataset.p }));
   if ($("sxExplorer")) $("sxExplorer").onclick = () => host("sx.show", { path: sx.path });
 }
@@ -417,12 +435,19 @@ window.PitStopScreens = {
       case "sy.list": cl.sys = m.items; renderCleanupAll(); break;
       case "sy.done": cl.sysBusy = false; cl.sys = m.items; cl.sysPicked = new Set(); toast(m.note, !m.ok); renderCleanupAll(); break;
       case "ap.list": cl.apps = m; renderCleanupAll(); break;
-      case "ap.done": toast(m.note, !m.ok); break;
+      case "ap.done":
+        removing = null; if ($("rmBar")) $("rmBar").hidden = true; toast(m.note, !m.ok);
+        if (m.removed) setTimeout(() => { cl.apps = null; host("ap.load"); if (sx.path) { sx.level = null; sxOpen(sx.path, true); } host("ov.drives"); }, 3000);  // uninstallers tidy up a moment after they finish
+        break;
       case "ov.drives": window.PitStopDrives?.(m.drives); sx.drives = m.drives; break;
       case "goto": show(m.view); break;
       case "sx.drives": sx.drives = m.drives; renderStorage(); break;
       case "sx.progress": if (m.path === sx.path && sx.measuring) { sx.files = m.files; const b = $("sxBody").querySelector(".loading b"); if (b) b.textContent = m.files.toLocaleString(); } break;
-      case "sx.level": if (m.path.toLowerCase().replace(/\\$/, "") !== sx.path.toLowerCase().replace(/\\$/, "")) break; sx.level = m; sx.measuring = false; renderStorage(); break;
+      case "sx.level": {
+        const norm = p => (p || "").toLowerCase().replace(/\\$/, "");
+        if (norm(m.requested) !== norm(sx.path) && norm(m.path) !== norm(sx.path)) break;
+        sx.path = m.path; sx.level = m; sx.measuring = false; renderStorage(); break;
+      }
       case "cl.done": {
         const left = m.skipped.length;
         toast(`Moved ${plural(m.moved, "file")} (${m.size}) to the Recycle Bin.` + (left ? ` ${left} left alone: ${m.skipped[0].why}` : ""), m.moved === 0);
