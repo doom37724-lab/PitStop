@@ -4,7 +4,7 @@
 
 const host = (type, data = {}) => window.chrome?.webview?.postMessage({ type, ...data });
 const $ = id => document.getElementById(id);
-const h = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// h(), attr(), plain() and num() are in app.js: every name on every screen goes through them.
 const fmtBytes = b => b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : b < 1073741824 ? `${Math.round(b / 1048576)} MB` : `${(b / 1073741824).toFixed(1)} GB`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
@@ -12,7 +12,10 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const loaded = {};
 const LOADERS = { storage: () => sxStart(), game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => host("hi.load"), settings: () => host("se.load") };
 const RELOAD_EACH_TIME = new Set(["history", "game"]);
-document.querySelectorAll(".nav[data-view]").forEach(a => a.addEventListener("click", () => show(a.dataset.view)));
+document.querySelectorAll(".nav[data-view]").forEach(a => {
+  a.addEventListener("click", () => show(a.dataset.view));
+  a.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(a.dataset.view); } });
+});
 function show(view) {
   document.querySelectorAll(".nav[data-view]").forEach(a => a.classList.toggle("on", a.dataset.view === view));
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + view));
@@ -20,37 +23,46 @@ function show(view) {
   if ((!loaded[view] || RELOAD_EACH_TIME.has(view)) && LOADERS[view]) { loaded[view] = true; LOADERS[view](); }
 }
 
-// ---------- confirm box + toast ----------
-// One box at a time. Escape cancels. For a step that can't be undone, Cancel has the focus, so a stray Enter never confirms it.
-let confirmOpen = null;
+// ---------- boxes (confirm, test report) + toast ----------
+// One box at a time, and nothing behind it can be reached. Escape cancels. Closing gives the keyboard back to where it was.
+let boxOpen = null;
+function openBox(id, focusId, closed) {
+  if (boxOpen) boxOpen(false);   // a second box replaces the first one, which counts as cancelled
+  const cameFrom = document.activeElement, behind = [...document.body.children].filter(e => e.id !== id && e.id !== "toast");
+  const onKey = e => { if (e.key === "Escape") { e.preventDefault(); done(false); } };
+  const done = v => {
+    if (boxOpen !== done) return;
+    boxOpen = null;
+    $(id).hidden = true;
+    document.removeEventListener("keydown", onKey, true);
+    behind.forEach(e => e.inert = false);
+    if (cameFrom?.isConnected) cameFrom.focus();
+    closed(v);
+  };
+  boxOpen = done;
+  behind.forEach(e => e.inert = true);
+  $(id).hidden = false; $(focusId).focus();
+  document.addEventListener("keydown", onKey, true);
+  return done;
+}
+// For a step that can't be undone, Cancel has the focus, so a stray Enter never confirms it.
 function confirmBox(title, bodyHtml, yes = "Go ahead", danger = false) {
-  if (confirmOpen) confirmOpen(false);   // a second box replaces the first one, which counts as cancelled
   return new Promise(resolve => {
-    $("mTitle").textContent = title; $("mBody").innerHTML = bodyHtml; $("mYes").textContent = yes; $("mYes").className = "btn" + (danger ? " danger" : "");
-    const behind = [...document.body.children].filter(e => e.id !== "modal" && e.id !== "toast");
-    behind.forEach(e => e.inert = true);
-    $("modal").hidden = false; (danger ? $("mNo") : $("mYes")).focus();
-    const onKey = e => { if (e.key === "Escape") { e.preventDefault(); done(false); } };
-    const done = v => {
-      if (confirmOpen !== done) return;
-      confirmOpen = null;
-      $("modal").hidden = true; $("mYes").onclick = $("mNo").onclick = null;
-      document.removeEventListener("keydown", onKey, true);
-      behind.forEach(e => e.inert = false);
-      resolve(v);
-    };
-    confirmOpen = done;
-    document.addEventListener("keydown", onKey, true);
+    const done = openBox("modal", danger ? "mNo" : "mYes", v => { $("mYes").onclick = $("mNo").onclick = null; resolve(v); });
+    $("mTitle").textContent = plain(title); $("mBody").innerHTML = bodyHtml; $("mYes").textContent = yes; $("mYes").className = "btn" + (danger ? " danger" : "");
     $("mYes").onclick = () => done(true); $("mNo").onclick = () => done(false);
   });
 }
 let toastTimer;
 function toast(text, bad = false) {
+  text = plain(text);
   const t = $("toast"); t.textContent = text; t.className = "toast" + (bad ? " bad" : ""); t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, Math.min(12000, 3500 + text.length * 40));
 }
 const busy = (el, text) => el.innerHTML = `<div class="loading"><span class="spin"></span>${h(text)}</div>`;
-const listHtml = (items, max = 12) => `<ul>${items.slice(0, max).map(x => `<li>${h(x)}</li>`).join("")}${items.length > max ? `<li>…and ${items.length - max} more</li>` : ""}</ul>`;
+// a long list is folded, but every name can still be opened and read before saying yes
+const listHtml = (items, max = 12) => `<ul>${items.slice(0, max).map(x => `<li>${h(x)}</li>`).join("")}${items.length > max
+  ? `<li><details><summary>…and ${items.length - max} more</summary><ul>${items.slice(max).map(x => `<li>${h(x)}</li>`).join("")}</ul></details></li>` : ""}</ul>`;
 
 // ================= GAME MODE =================
 let gm = { apps: [], active: null, force: false, outcomes: null };
@@ -84,7 +96,7 @@ function renderGame() {
   for (const c of cats) {
     html += `<div class="group-h">${h(c)}</div><ul class="rows">`;
     for (const a of gm.apps.filter(x => x.category === c)) {
-      html += `<li class="row ${a.canClose ? "" : "disabled"}"><input type="checkbox" class="check gm-tick" data-key="${h(a.key)}" ${a.ticked ? "checked" : ""} ${a.canClose ? "" : "disabled"}>
+      html += `<li class="row ${a.canClose ? "" : "disabled"}"><input type="checkbox" class="check gm-tick" data-key="${attr(a.key)}" ${a.ticked ? "checked" : ""} ${a.canClose ? "" : "disabled"}>
         <div><div class="nm">${h(a.name)}</div>${a.note ? `<div class="meta">${h(a.note)}</div>` : ""}${a.cantReason ? `<div class="warnline">${h(a.cantReason)}</div>` : ""}</div>
         <div class="side-r">${h(a.why)}</div></li>`;
     }
@@ -109,7 +121,7 @@ function renderGame() {
 
 // ================= STARTUP =================
 let st = { items: [], pending: {} };
-const VERDICT_CLASS = { "Not needed": "good", "Your choice": "choice", "Keep on": "keep", "Not sure": "" };
+const VERDICT_CLASS = { __proto__: null, "Not needed": "good", "Your choice": "choice", "Keep on": "keep", "Not sure": "" };
 function renderStartup() {
   const body = $("stBody");
   if (!st.items.length) { body.innerHTML = `<div class="card"><p class="empty">No startup apps found.</p></div>`; return; }
@@ -120,7 +132,7 @@ function renderStartup() {
       <div><div class="nm">${h(i.name)} <span class="chip ${VERDICT_CLASS[i.verdict] ?? ""}">${h(i.verdict)}</span>${i.allUsers ? ` <span class="chip">Everyone on this PC · needs admin</span>` : ""}</div>
         <div class="meta">${h(i.what)}. ${h(i.why)}</div>
         <div class="pathline" title="${h(i.command)}">${h(i.publisher ? i.publisher + " · " : "")}${h(i.command)}</div></div>
-      <div class="side-r"><input type="checkbox" class="switch st-sw ${st.pending[i.id] !== undefined ? "changed" : ""}" data-id="${h(i.id)}" ${want ? "checked" : ""} title="${want ? "Starts with Windows" : "Switched off"}"></div></li>`;
+      <div class="side-r"><input type="checkbox" class="switch st-sw ${st.pending[i.id] !== undefined ? "changed" : ""}" data-id="${attr(i.id)}" ${want ? "checked" : ""} title="${want ? "Starts with Windows" : "Switched off"}"></div></li>`;
   };
   body.innerHTML = `<div class="card"><div class="card-h"><h2>Starts with Windows <span class="muted small">(${on.length})</span></h2></div><ul class="rows">${on.map(row).join("")}</ul></div>
     ${off.length ? `<div class="card"><div class="card-h"><h2>Switched off <span class="muted small">(${off.length})</span></h2></div><ul class="rows">${off.map(row).join("")}</ul></div>` : ""}
@@ -203,14 +215,14 @@ function scanRing() {
     <p class="muted small" style="margin-top:10px">Looking only. Windows, program and game folders, mods and code projects are always skipped.</p></div></div>`;
   updateRing();
 }
-function updateRing() { if (!$("clRing")) return; $("clRing").style.strokeDashoffset = 100 - cl.pct; $("clPct").textContent = Math.round(cl.pct) + "%"; $("clStep").textContent = cl.step; }
+function updateRing() { if (!$("clRing")) return; $("clRing").style.strokeDashoffset = 100 - cl.pct; $("clPct").textContent = Math.round(cl.pct) + "%"; $("clStep").textContent = plain(cl.step); }
 
 function optionsHtml() {
   const ages = [30, 60, 90, 180, 365];
   return `<div class="card"><div class="card-h"><h2>Options</h2><button class="btn small" id="clScan">Look again with these</button></div>
     <div class="setrow" style="padding-bottom:6px"><div>Count downloads as "old" after</div><select id="clDays">${ages.map(d => `<option value="${d}" ${d === cl.days ? "selected" : ""}>${d < 365 ? d + " days" : "1 year"}</option>`).join("")}</select></div>
     <div style="margin-top:10px">Extra folders to check for smaller duplicates (1 MB+). Every drive is already checked for big ones (10 MB+):</div>
-    <div class="folders" id="clFolders">${cl.folders.map(f => `<span title="${h(f)}">${h(f)}<button data-f="${h(f)}" title="Remove">×</button></span>`).join("") || `<span class="muted">Downloads and Desktop</span>`}
+    <div class="folders" id="clFolders">${cl.folders.map(f => `<span title="${h(f)}">${h(f)}<button data-f="${attr(f)}" title="Remove">×</button></span>`).join("") || `<span class="muted">Downloads and Desktop</span>`}
       <button class="btn ghost small" id="clAdd">Add folder…</button></div></div>`;
 }
 function wireOptions() {
@@ -228,16 +240,21 @@ function renderFiles() {
     <button class="linkish" id="clOpt">${cl.showOptions ? "Hide options" : "Options"}</button></div></div>`;
   if (cl.showOptions) html += optionsHtml();
   if (!cats.length) html += `<div class="card"><p class="empty">Nothing to clean up in your files. Nice and tidy.</p></div>`;
+  const shown = {};
   for (const { c, items } of cats) {
-    const all = items.every(i => cl.picked.has(i.path)), some = items.some(i => cl.picked.has(i.path));
-    const showN = cl.expanded[c] ? items.length : 8;
-    html += `<div class="card cat"><div class="card-h"><h2><input type="checkbox" class="check cl-all" data-c="${h(c)}" ${all ? "checked" : ""} title="Tick all">${h(c)} <span class="muted small">${plural(items.length, "file")}</span></h2><span class="size">${fmtBytes(sum(items))}</span></div>
-      <p class="muted small" style="margin-top:4px">${h(CAT_NOTE[c])}${some && !all ? ` <b>${items.filter(i => cl.picked.has(i.path)).length} ticked.</b>` : ""}</p>
-      <ul class="rows">${items.slice(0, showN).map(i => `<li class="row"><input type="checkbox" class="check cl-one" data-p="${h(i.path)}" ${cl.picked.has(i.path) ? "checked" : ""}>
+    // "Tick all" only ever means the rows on screen: the owner never ticks a file they haven't been shown
+    const rows = cl.expanded[c] ? items : items.slice(0, 8), hidden = items.length - rows.length;
+    const ticked = items.filter(i => cl.picked.has(i.path)).length, all = rows.every(i => cl.picked.has(i.path));
+    shown[c] = rows;
+    const what = hidden ? `the ${rows.length} shown` : rows.length === 1 ? "this one" : `all ${rows.length}`;
+    html += `<div class="card cat"><div class="card-h"><h2>${h(c)} <span class="muted small">${plural(items.length, "file")}</span></h2><span class="size">${fmtBytes(sum(items))}</span></div>
+      <p class="muted small" style="margin-top:4px">${h(CAT_NOTE[c])}</p>
+      <label class="inline tickall"><input type="checkbox" class="check cl-all" data-c="${attr(c)}" ${all ? "checked" : ""}><span>${all ? "Untick" : "Tick"} ${what}</span>${ticked ? `<b>${ticked} of ${items.length} ticked</b>` : ""}</label>
+      <ul class="rows">${rows.map(i => `<li class="row"><input type="checkbox" class="check cl-one" data-p="${attr(i.path)}" aria-label="${h(i.path)}" ${cl.picked.has(i.path) ? "checked" : ""}>
         <div><div class="nm">${h(i.path.split("\\").pop())}</div><div class="meta">${h(i.detail)}</div>${i.cloudNote ? `<div class="warnline">${h(i.cloudNote)}</div>` : ""}
-          <div class="pathline" title="${h(i.path)}">${h(i.path)} · <button class="linkish cl-show" data-p="${h(i.path)}">Show in folder</button></div></div>
+          <div class="pathline withbtn" title="${h(i.path)}"><span>${h(i.path)}</span><button class="linkish cl-show" data-p="${attr(i.path)}">Show in folder</button></div></div>
         <div class="side-r">${fmtBytes(i.size)}</div></li>`).join("")}</ul>
-      ${items.length > showN ? `<button class="linkish more cl-more" data-c="${h(c)}">Show all ${items.length}</button>` : ""}</div>`;
+      ${hidden ? `<button class="linkish more cl-more" data-c="${attr(c)}">Show all ${items.length}</button>` : ""}</div>`;
   }
   const pickedItems = cl.items.filter(i => cl.picked.has(i.path));
   html += `<div class="bar-actions"><span class="what">${pickedItems.length ? `<b>${plural(pickedItems.length, "file")} ticked · ${fmtBytes(sum(pickedItems))}</b>` : "Tick the files you want to move to the Recycle Bin."}</span>
@@ -246,7 +263,7 @@ function renderFiles() {
   wireOptions();
   $("clOpt").onclick = () => { cl.showOptions = !cl.showOptions; renderFiles(); };
   body.querySelectorAll(".cl-one").forEach(c => c.onchange = () => { c.checked ? cl.picked.add(c.dataset.p) : cl.picked.delete(c.dataset.p); renderCleanupAll(); });
-  body.querySelectorAll(".cl-all").forEach(c => c.onchange = () => { cl.items.filter(i => i.category === c.dataset.c).forEach(i => c.checked ? cl.picked.add(i.path) : cl.picked.delete(i.path)); renderCleanupAll(); });
+  body.querySelectorAll(".cl-all").forEach(c => c.onchange = () => { shown[c.dataset.c].forEach(i => c.checked ? cl.picked.add(i.path) : cl.picked.delete(i.path)); renderCleanupAll(); });
   body.querySelectorAll(".cl-more").forEach(b => b.onclick = () => { cl.expanded[b.dataset.c] = true; renderFiles(); });
   body.querySelectorAll(".cl-show").forEach(b => b.onclick = () => host("cl.show", { path: b.dataset.p }));
   $("clGo").onclick = async () => {
@@ -270,12 +287,12 @@ function renderWindows() {
   if (!cl.sys) { busy(body, "Measuring Windows leftovers…"); return; }
   const present = cl.sys.filter(i => i.present && i.bytes !== 0), none = cl.sys.filter(i => !i.present || i.bytes === 0);
   let html = `<div class="card danger-note"><p><b>These can't go to the Recycle Bin.</b> Windows' own cleaner (the same one as Disk Cleanup) removes the ones you tick, <b>for good</b>. They can't be put back, and Windows will ask for admin rights. Nothing is ticked for you.</p></div>
-    <div class="card"><ul class="rows">${present.map(i => `<li class="row"><input type="checkbox" class="check sy-one" data-id="${h(i.id)}" ${cl.sysPicked.has(i.id) ? "checked" : ""}>
+    <div class="card"><ul class="rows">${present.map(i => `<li class="row"><input type="checkbox" class="check sy-one" data-id="${attr(i.id)}" ${cl.sysPicked.has(i.id) ? "checked" : ""}>
       <div><div class="nm">${h(i.name)} <span class="chip hot">Can't be undone</span></div><div class="meta">${h(i.what)}</div>${i.warning ? `<div class="warnline">${h(i.warning)}</div>` : ""}</div>
       <div class="side-r">${h(i.size)}</div></li>`).join("") || `<li class="row norow-check"><p class="empty">No Windows leftovers to remove.</p></li>`}</ul>
     ${none.length ? `<p class="muted small" style="margin-top:8px">Nothing to remove: ${h(none.map(i => i.name).join(", "))}.</p>` : ""}
     <p class="muted small" style="margin-top:6px">"At least" means Windows keeps part of it locked, so PitStop can only measure what it's allowed to see.</p></div>`;
-  const picked = cl.sys.filter(i => cl.sysPicked.has(i.id));
+  const picked = present.filter(i => cl.sysPicked.has(i.id));   // only what's on screen: one ticked earlier can be gone after a new look
   html += `<div class="bar-actions"><span class="what">${picked.length ? `<b>${plural(picked.length, "item")} ticked</b>` : "Tick what Windows' cleaner should remove."}</span>
     <button class="btn danger" id="syGo" ${picked.length ? "" : "disabled"}>Remove for good…</button></div>`;
   body.innerHTML = html;
@@ -293,8 +310,8 @@ function renderWindows() {
 // ---- apps ----
 function appRow(a, removable) {
   return `<li class="row norow-check"><div><div class="nm">${h(a.name)}${a.sideBySide ? ` <span class="chip keep">Needed by other apps</span>` : ""}</div>
-    <div class="meta">${[a.publisher, a.version ? "version " + a.version : "", a.installed ? "installed " + a.installed : "install date unknown"].filter(Boolean).map(h).join(" · ")}</div></div>
-    <div class="side-r"><span class="muted small">${h(a.size ?? "size unknown")}</span>${removable && !a.sideBySide ? ` <button class="btn ghost small danger-ghost ap-rm" data-id="${h(a.id)}">Uninstall</button>` : ""}</div></li>`;
+    <div class="meta">${[a.publisher, a.version ? "version " + a.version : "", a.installed ? "installed " + a.installed : "install date unknown"].filter(Boolean).map(x => `<bdi>${h(x)}</bdi>`).join(" · ")}</div></div>
+    <div class="side-r"><span class="muted small">${h(a.size ?? "size unknown")}</span>${removable && !a.sideBySide ? ` <button class="btn ghost small danger-ghost ap-rm" data-id="${attr(a.id)}">Uninstall</button>` : ""}</div></li>`;
 }
 function renderApps() {
   const body = $("clPane");
@@ -317,13 +334,13 @@ function renderApps() {
 // ================= ONE-CLICK UNINSTALL (used by Storage and Cleanup → Apps) =================
 let removing = null;
 async function uninstallApp(app) {
-  if (removing) { toast(`Still removing ${removing}…`); return; }
+  if (removing) { toast(`Still busy with ${removing}…`); return; }
   const quiet = app.quiet;
   if (!await confirmBox(`Uninstall ${app.name}?`, `<p>${quiet
       ? `PitStop will remove <b>${h(app.name)}</b>${app.version && !app.name.includes(app.version) ? ` (version ${h(app.version)})` : ""} by itself, quietly: no clicking through its uninstaller.`
       : `<b>${h(app.name)}</b> can't be removed quietly, so PitStop will open its own uninstaller (${h(app.how || "its normal uninstaller")}). Follow its steps there.`}</p>
     <p>If it was installed for everyone on this PC, Windows will ask for admin rights first.</p>
-    <p><b class="hotword">This can't be undone.</b> To get it back you'd install it again. Your saves and settings usually stay, but some apps remove them too.</p>`, "Uninstall", true)) return;
+    <p><b class="hotword">This can't be undone.</b> To get it back you'd install it again. Your saves and settings usually stay, but some apps remove them too.</p>`, quiet ? "Uninstall" : "Open its uninstaller", true)) return;
   removing = app.name;
   showRemoving(app.name, quiet);
   host("ap.remove", { id: app.id });
@@ -355,20 +372,20 @@ function renderStorage() {
   if (!sx.path) html += `<p class="muted" style="margin-top:16px">Pick a drive to see which folders take up the most space.</p>`;
   else {
     const cr = crumbs(sx.path);
-    html += `<div class="crumbs">${cr.map((c, i) => `<button class="${i === cr.length - 1 ? "cur" : ""}" data-p="${h(c.path)}">${h(c.name)}</button>`).join(`<span class="sep">›</span>`)}</div>`;
-    if (sx.measuring) html += `<div class="card"><div class="loading"><span class="spin"></span><div>Measuring ${h(sx.path)}… <b>${sx.files.toLocaleString()}</b> files counted so far.
+    html += `<div class="crumbs">${cr.map((c, i) => `<button class="${i === cr.length - 1 ? "cur" : ""}" data-p="${attr(c.path)}">${h(c.name)}</button>`).join(`<span class="sep">›</span>`)}</div>`;
+    if (sx.measuring) html += `<div class="card"><div class="loading"><span class="spin"></span><div>Measuring ${h(sx.path)}… <b>${num(sx.files).toLocaleString()}</b> files counted so far.
       <div class="muted small">A whole drive can take a minute the first time; after that, going into folders is instant.</div></div></div></div>`;
     else if (sx.level) {
       const L = sx.level, top = Math.max(1, ...L.entries.map(e => e.bytes));
-      html += `<div class="card"><div class="sx-head"><div><span class="big">${h(L.size)}</span> <span class="muted">in ${h(sx.path)} · ${L.files.toLocaleString()} files</span></div>
+      html += `<div class="card"><div class="sx-head"><div><span class="big">${h(L.size)}</span> <span class="muted">in <bdi>${h(sx.path)}</bdi> · ${num(L.files).toLocaleString()} files</span></div>
         <div>${L.app ? `<button class="btn small danger" id="sxUnHere">Uninstall ${h(L.app.name)}</button> ` : ""}<button class="btn ghost small" id="sxExplorer">Open in File Explorer</button></div></div>
         ${L.partial ? `<p class="muted small" style="margin-top:4px">Some folders are locked by Windows, so their sizes are "at least" what PitStop could read.</p>` : ""}
-        <ul class="sxrows">${L.entries.map(e => `<li class="sxrow ${e.folder ? "folder" : ""}" data-p="${h(e.path)}" ${e.folder ? `title="Look inside ${h(e.name)}"` : ""}>
+        <ul class="sxrows">${L.entries.map(e => `<li class="sxrow ${e.folder ? "folder" : ""}" data-p="${attr(e.path)}" ${e.folder ? `title="Look inside ${h(e.name)}"` : ""}>
           <span class="ic">${e.folder ? FOLDER_IC : FILE_IC}</span><span class="nm" title="${h(e.path)}">${h(e.name)}${e.app ? `<div class="appline">App: ${h(e.app.name)}</div>` : ""}</span>
           <div class="sxbar"><i style="width:${(100 * e.bytes / top).toFixed(1)}%"></i></div>
           <span class="sz">${e.partial ? "≥ " : ""}${h(e.size)}</span><span class="pc">${L.bytes ? (100 * e.bytes / L.bytes).toFixed(e.bytes / L.bytes < 0.1 ? 1 : 0) : 0}%</span>
-          <span class="acts">${e.app ? `<button class="btn ghost small danger-ghost sx-un" data-p="${h(e.path)}">Uninstall</button>` : ""}<button class="linkish open sx-show" data-p="${h(e.path)}">${e.folder ? "Open" : "Show"}</button></span></li>`).join("") || `<li class="empty">This folder is empty.</li>`}</ul>
-        ${L.more ? `<p class="muted small">…and ${L.more} smaller items.</p>` : ""}</div>`;
+          <span class="acts">${e.app ? `<button class="btn ghost small danger-ghost sx-un" data-p="${attr(e.path)}">Uninstall</button>` : ""}<button class="linkish open sx-show" data-p="${attr(e.path)}">${e.folder ? "Open" : "Show"}</button></span></li>`).join("") || `<li class="empty">This folder is empty.</li>`}</ul>
+        ${L.more ? `<p class="muted small">…and ${num(L.more)} smaller items.</p>` : ""}</div>`;
     }
   }
   body.innerHTML = html;
@@ -382,18 +399,25 @@ function renderStorage() {
 }
 
 // ================= HISTORY =================
-const STATE_CHIP = { Done: ["Done", "good"], PartlyDone: ["Partly done", "choice"], Failed: ["Didn't work", "hot"], Undone: ["Put back", "keep"], CannotUndo: ["Can't undo", "hot"], InProgress: ["Interrupted", "choice"] };
+const STATE_CHIP = { __proto__: null, Done: ["Done", "good"], PartlyDone: ["Partly done", "choice"], Failed: ["Didn't work", "hot"], Undone: ["Put back", "keep"], CannotUndo: ["Can't undo", "hot"], InProgress: ["Interrupted", "choice"] };
+// A change can carry its own short status (PitStop uses it for uninstalls), shown instead of the normal one.
+// Only a really finished removal is green; an uninstaller that was just opened hasn't removed anything yet.
+const LABEL_CLASS = { __proto__: null, "removed": "good", "uninstaller opened": "choice", "not finished": "choice" };
+function historyChip(c) {
+  const [text, cls] = STATE_CHIP[c.state] ?? [c.state, ""], label = plain(c.label).trim();
+  return label ? [label, LABEL_CLASS[label.toLowerCase()] ?? cls] : [text, cls];
+}
 function renderHistory(items) {
   const body = $("hiBody");
   $("hiUndoAll").disabled = !items.some(c => c.canUndo);
   if (!items.length) { body.innerHTML = `<div class="card"><p class="empty">PitStop hasn't changed anything yet.</p></div>`; return; }
   body.innerHTML = `<div class="card hist"><ul class="rows">${items.map(c => {
-    const [label, cls] = STATE_CHIP[c.state] ?? [c.state, ""];
+    const [label, cls] = historyChip(c);
     return `<li class="row"><div><div class="when">${h(c.when)}${c.undoneAt ? ` · put back ${h(c.undoneAt)}` : ""}</div>
-      <div class="nm">${h(c.title)} <span class="chip ${cls}">${label}</span></div>
+      <div class="nm">${h(c.title)} <span class="chip ${cls}">${h(label)}</span></div>
       ${c.lines?.length ? `<div class="lines">${h(c.lines.slice(0, 8).join(", "))}${c.lines.length > 8 ? "…" : ""}</div>` : ""}
       ${c.note ? `<div class="meta">${h(c.note)}</div>` : ""}</div>
-      <div class="side-r">${c.canUndo ? `<button class="btn ghost small hi-undo" data-id="${h(c.id)}">Undo</button>` : ""}</div></li>`;
+      <div class="side-r">${c.canUndo ? `<button class="btn ghost small hi-undo" data-id="${attr(c.id)}">Undo</button>` : ""}</div></li>`;
   }).join("")}</ul></div>`;
   body.querySelectorAll(".hi-undo").forEach(b => b.onclick = async () => {
     const c = items.find(x => x.id === b.dataset.id);
@@ -418,16 +442,17 @@ function settingsSaved(s) {
 function renderSettings(s) {
   $("seBody").innerHTML = `<div class="card">
     <div class="setrow"><div><b>Warn me when an app hogs the PC</b><div class="meta">PitStop sits by the clock and pops up a note if one app uses too much for too long.</div></div><input type="checkbox" class="switch" id="seWarn" ${s.warningsOn ? "checked" : ""}></div>
-    <div class="setrow"><div>CPU limit<div class="meta">Warn when one app uses more than this share of your whole CPU.</div></div><div><input type="range" id="seCpu" min="20" max="100" step="5" value="${s.cpuLimit}"><output id="oCpu"></output></div></div>
-    <div class="setrow"><div>Memory limit<div class="meta">Warn when one app uses more than this share of your memory.</div></div><div><input type="range" id="seMem" min="10" max="90" step="5" value="${s.memoryLimit}"><output id="oMem"></output></div></div>
-    <div class="setrow"><div>For how long<div class="meta">Short spikes are normal; this is how long it has to last.</div></div><div><input type="range" id="seMin" min="1" max="15" step="1" value="${s.minutes}"><output id="oMin"></output></div></div>
+    <div class="setrow"><div>CPU limit<div class="meta">Warn when one app uses more than this share of your whole CPU.</div></div><div><input type="range" id="seCpu" min="20" max="100" step="5" value="${num(s.cpuLimit)}"><output id="oCpu"></output></div></div>
+    <div class="setrow"><div>Memory limit<div class="meta">Warn when one app uses more than this share of your memory.</div></div><div><input type="range" id="seMem" min="10" max="90" step="5" value="${num(s.memoryLimit)}"><output id="oMem"></output></div></div>
+    <div class="setrow"><div>For how long<div class="meta">Short spikes are normal; this is how long it has to last.</div></div><div><input type="range" id="seMin" min="1" max="15" step="1" value="${num(s.minutes)}"><output id="oMin"></output></div></div>
   </div>
   <div class="card">
     <div class="setrow"><div><b>Weekly cleanup check</b><div class="meta">Once a week, when your PC is idle and no game is full-screen, PitStop looks for files to clean and tells you if 2 GB or more could be freed. It never removes anything by itself.${s.lastWeeklyCheck ? ` Last check: ${h(s.lastWeeklyCheck)}.` : ""}</div></div><input type="checkbox" class="switch" id="seWeekly" ${s.weeklyCheckOn ? "checked" : ""}></div>
     <div class="setrow"><div><b>Start PitStop with Windows</b><div class="meta">Starts quietly by the clock (about 25 MB of memory) so warnings work from the moment you sign in.</div></div><input type="checkbox" class="switch" id="seStart" ${s.startWithWindows ? "checked" : ""}></div>
   </div>
   <div class="card">
-    <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop never sends anything online and never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline">${h(s.dataFolder)}</span>.</div></div><div></div></div>
+    <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop never sends anything online and never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline;white-space:normal">${h(s.dataFolder)}</span>.</div></div><div></div></div>
+    <div class="setrow"><div><b>Test report</b><div class="meta">If something isn't right, this makes a short text about it, with names and folders taken out. You see it first, and nothing is sent.</div></div><button class="btn ghost" id="seReport">Copy test report</button></div>
   </div>`;
   const out = () => { $("oCpu").textContent = $("seCpu").value + "%"; $("oMem").textContent = $("seMem").value + "%"; $("oMin").textContent = plural(+$("seMin").value, "min"); };
   out();
@@ -439,7 +464,23 @@ function renderSettings(s) {
   $("seWarn").onchange = () => save(true);
   $("seStart").onchange = () => save(true);
   $("seWeekly").onchange = () => save(true);
+  $("seReport").onclick = () => { reportWait(true); host("rp.load"); };
 }
+
+// ---- test report: shown first, copied only when asked. PitStop copies the text it made itself; the page never sends it back. ----
+let reportAsked = false;
+function reportWait(on) { reportAsked = on; const b = $("seReport"); if (b) { b.disabled = on; b.textContent = on ? "Making it…" : "Copy test report"; } }
+function showReport(text) {
+  const wanted = reportAsked && !boxOpen && $("v-settings").classList.contains("on");   // not over another box or another screen
+  reportWait(false);
+  if (!wanted) return;
+  $("rpText").value = plain(text, true); $("rpSaid").textContent = ""; $("rpCopy").disabled = false;
+  const done = openBox("report", "rpText", () => { $("rpCopy").onclick = $("rpClose").onclick = null; });
+  $("rpText").setSelectionRange(0, 0); $("rpText").scrollTop = 0;
+  $("rpCopy").onclick = () => { $("rpSaid").textContent = ""; host("rp.copy"); };
+  $("rpClose").onclick = () => done(false);
+}
+function reportCopied(ok) { $("rpSaid").textContent = ok ? "Copied. Paste it where you want it." : "That didn't work. Select the text and press Ctrl+C."; }
 
 // ================= messages from PitStop =================
 window.PitStopScreens = {
@@ -456,7 +497,7 @@ window.PitStopScreens = {
       case "cl.progress": cl.pct = m.pct; cl.step = m.text; if (cl.tab === "files") updateRing(); break;
       case "cl.list": cl.items = m.items; cl.folders = m.folders; cl.days = m.days; cl.picked = new Set(); cl.expanded = {}; cl.scanned = true; cl.scanning = false; renderCleanupAll(); break;
       case "cl.folders": cl.folders = m.folders; cl.showOptions = true; renderCleanupAll(); break;
-      case "sy.list": cl.sys = m.items; renderCleanupAll(); break;
+      case "sy.list": cl.sys = m.items; cl.sysPicked = new Set([...cl.sysPicked].filter(id => m.items.some(i => i.id === id && i.present && i.bytes !== 0))); renderCleanupAll(); break;
       case "sy.done": cl.sysBusy = false; cl.sys = m.items; cl.sysPicked = new Set(); toast(m.note, !m.ok); renderCleanupAll(); break;
       case "ap.list": cl.apps = m; renderCleanupAll(); break;
       case "ap.done":
@@ -481,6 +522,8 @@ window.PitStopScreens = {
       case "hi.list": renderHistory(m.items); break;
       case "hi.result": toast(m.note, !m.ok); renderHistory(m.items); loaded.startup = false; break;
       case "se.state": if (seSaving > 0) { seSaving--; settingsSaved(m); } else renderSettings(m); break;
+      case "rp.show": showReport(m.text); break;
+      case "rp.copied": reportCopied(m.ok === true); break;
       case "error": {
         toast(m.text, true);
         // stop the spinner of the request that failed, so the screen doesn't stay stuck
@@ -493,6 +536,8 @@ window.PitStopScreens = {
           case "st.load": case "st.set": st.queue = []; st.pending = {}; renderStartup(); break;
           case "hi.undo": case "hi.undoAll": host("hi.load"); break;
           case "sx.open": sx.measuring = false; renderStorage(); break;
+          case "rp.load": reportWait(false); break;
+          case "rp.copy": reportCopied(false); break;
           case "se.save": seSaving = 0; host("se.load"); break;
         }
         break;

@@ -19,11 +19,16 @@ public static class Explain
 
     static string Pct(double p) => p < 1 ? "less than 1%" : $"{Math.Round(p, MidpointRounding.AwayFromZero).ToString(Inv)}%";
 
-    public static string MemoryLine(AppUsage a, long memTotal)
+    /// <summary>The share is left out when PitStop doesn't know how much memory the PC has: no made-up percentages.</summary>
+    public static string MemoryLine(AppUsage a, long? memTotal)
     {
-        var share = memTotal > 0 ? Math.Round(100.0 * a.MemoryBytes / memTotal, MidpointRounding.AwayFromZero) : 0;
-        return $"{a.Name} is using {Bytes(a.MemoryBytes)} of memory ({share.ToString(Inv)}%)";
+        var line = $"{a.Name} is using {Bytes(a.MemoryBytes)} of memory";
+        return memTotal is > 0 ? $"{line} ({Math.Round(100.0 * a.MemoryBytes / memTotal.Value, MidpointRounding.AwayFromZero).ToString(Inv)}%)" : line;
     }
+
+    /// <summary>"9.8 GB of 16.0 GB", or "Not available" when the reading failed.</summary>
+    public static string MemoryInUse(Snapshot s) =>
+        s.MemUsed is { } used && s.MemTotal is > 0 ? $"{Bytes(used)} of {Bytes(s.MemTotal.Value)}" : "Not available";
 
     public static string CpuLine(AppUsage a) => $"{a.Name} is using {Pct(a.CpuPercent)} of your CPU";
 

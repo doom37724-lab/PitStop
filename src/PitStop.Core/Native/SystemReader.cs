@@ -36,10 +36,14 @@ public sealed class SystemReader
         return result;
     }
 
-    public static (long used, long total) Memory()
+    /// <summary>Memory in use and in total, or null when Windows couldn't say. A failed reading is never shown as 0.</summary>
+    public static (long used, long total)? Memory()
     {
         var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        if (!GlobalMemoryStatusEx(ref m)) return (0, 0);
-        return ((long)(m.ullTotalPhys - m.ullAvailPhys), (long)m.ullTotalPhys);
+        return Memory(GlobalMemoryStatusEx(ref m), m.ullTotalPhys, m.ullAvailPhys);
     }
+
+    /// <summary>Turns Windows' answer into a reading. Numbers that make no sense (no memory at all, more free than there is) count as failed.</summary>
+    public static (long used, long total)? Memory(bool ok, ulong total, ulong free) =>
+        ok && total > 0 && free <= total ? ((long)(total - free), (long)total) : null;
 }

@@ -1,0 +1,253 @@
+// Tests for PitStop's page, run by tests/page/run.ps1 in a headless browser with the real index.html, app.js and screens.js.
+// Everything shown is made up. Results go into <pre id="results"> for the runner to read.
+"use strict";
+(async () => {
+  const lines = []; let failed = 0;
+  const ok = (good, what, detail = "") => { if (!good) failed++; lines.push(`${good ? "PASS" : "FAIL"} ${what}${good || !detail ? "" : " -> " + JSON.stringify(detail).slice(0, 400)}`); };
+  const same = (got, want, what) => ok(JSON.stringify(got) === JSON.stringify(want), what, { got, want });
+  const test = async (name, f) => { try { await f(); } catch (e) { ok(false, name, e.message); } };
+  const tickNow = () => new Promise(r => setTimeout(r, 0));
+  const id = x => document.getElementById(x), all = s => [...document.querySelectorAll(s)];
+  const last = type => sent.filter(m => m.type === type).at(-1);
+  const open = view => document.querySelector(`.nav[data-view=${view}]`).click();
+  const flip = (box, on) => { box.checked = on; box.dispatchEvent(new Event("change")); };
+  const cp = (...n) => String.fromCodePoint(...n);
+  const GB = 1073741824;
+  const clean = s => typeof plain === "function" ? plain(s) : s;   // an older page without plain() can still be tested
+
+  // ---------- made-up answers ----------
+  const snapshot = (n, more = {}) => ({ type: "snapshot", cpu: 12, mem: 50, memText: "8.0 GB of 16.0 GB", disk: 3, gpu: 4, programs: 5, processes: 9,
+    headlines: [{ kind: "memory", line: `${n} is using 3.1 GB of memory (19%)` }, { kind: "cpu", line: `${n} is using 8% of your CPU` }],
+    lists: Object.fromEntries(["cpu", "memory", "disk", "gpu"].map(k => [k, [{ name: n, share: 8, value: "8%", line: `${n} is using 8%` }]])), ...more });
+  const app = (n, more = {}) => ({ id: "HKCU\\" + n, name: n, publisher: n, version: n, installed: "1 Jan 2026", bytes: 5, size: "5 B", quiet: true, how: n, sideBySide: false, ...more });
+  const file = (path, size = 100, category = "Old downloads") => ({ path, category, size, detail: "Downloaded 100 days ago", cloudNote: null, duplicateOf: null });
+  const scan = items => ({ type: "cl.list", items, folders: [], days: 90 });
+  const change = (n, more = {}) => ({ id: "c" + n, when: "Sun 13 Dec, 8:00 PM", kind: "x", title: n, lines: [n], state: "Done", note: n, canUndo: true, undoneAt: null, ...more });
+  const settings = n => ({ type: "se.state", warningsOn: true, cpuLimit: 70, memoryLimit: 40, minutes: 3, weeklyCheckOn: true, startWithWindows: true, lastWeeklyCheck: n, dataFolder: n, version: n });
+  const drive = n => ({ name: "C:", label: n, total: 100 * GB, free: 40 * GB, totalText: "100 GB", freeText: "40 GB" });
+
+  say(snapshot("Chrome"));
+  await new Promise(r => setTimeout(r, 600));   // the first reading clears the "Analyzing your PC" cover
+  ok(id("analyze").classList.contains("done"), "the page starts after the first reading");
+
+  // ---------- 1. ticking a whole list ticks only what's on screen ----------
+  await test("tick all", async () => {
+    open("cleanup");
+    const files = Array.from({ length: 20 }, (_, i) => file(`C:\\Made up\\file-${String(i).padStart(2, "0")}.zip`, 1000 - i));
+    const other = [file("C:\\Made up\\one.tmp", 5, "Old temporary files")];
+    say(scan([...files, ...other]));
+    const box = () => all(".cl-all").find(b => b.dataset.c === "Old downloads"), labelOf = () => box().closest("label")?.textContent.trim() ?? box().title;
+    const bar = () => document.querySelector("#clPane .bar-actions .what").textContent;
+    same(all(".cl-one").length, 9, "8 rows of the long list are shown, plus the short list");
+    ok(/^Tick the 8 shown/.test(labelOf()), "the tick box says it ticks the 8 shown", labelOf());
+    flip(box(), true);
+    ok(/^8 files ticked/.test(bar()), "ticking the list ticks only the 8 shown files", bar());
+    ok(box().checked && /^Untick the 8 shown/.test(labelOf()), "with every shown row ticked the box is ticked too", labelOf());
+    flip(all(".cl-one").find(b => b.dataset.p.endsWith("file-03.zip")), false);
+    ok(!box().checked, "unticking one shown row unticks the list's box");
+    flip(all(".cl-one").find(b => b.dataset.p.endsWith("file-03.zip")), true);
+    flip(all(".cl-one").find(b => b.dataset.p.endsWith("one.tmp")), true);
+    document.querySelector(".cl-more").click();
+    same(all(".cl-one").length, 21, "Show all shows every file");
+    ok(!box().checked && /^Tick all 20/.test(labelOf()), "after Show all the box covers all 20 and isn't ticked yet", labelOf());
+    ok(/^9 files ticked/.test(bar()), "files ticked earlier stay ticked and counted", bar());
+    id("clGo").click();
+    same(all("#mBody > ul li").length >= 2, true, "the confirm box lists the files");
+    id("mYes").click(); await tickNow();
+    same(last("cl.recycle").paths.slice().sort(), [...files.slice(0, 8), ...other].map(f => f.path).sort(), "only the files that were shown and ticked are sent");
+    say(scan(files));
+    document.querySelector(".cl-more").click();
+    flip(box(), true);
+    ok(/^20 files ticked/.test(bar()), "after Show all the box ticks all 20", bar());
+    id("clGo").click();
+    same(files.filter(f => !id("mBody").textContent.includes(f.path.split("\\").pop())).length, 0, "every file that will move can be read in the confirm box");
+    id("mNo").click();
+    flip(box(), false);
+    ok(/^Tick the files/.test(bar()), "and unticks all 20", bar());
+  });
+  await test("leftovers", async () => {
+    const left = (name, bytes) => ({ id: name, name, what: "w", warning: null, present: true, bytes, partial: false, size: "1 GB" });
+    say({ type: "sy.list", items: [left("a", 5), left("b", 5)] });
+    document.querySelector('#clTabs [data-t="windows"]').click();
+    all(".sy-one").forEach((_, i) => flip(all(".sy-one")[i], true));
+    say({ type: "sy.list", items: [left("a", 5), left("b", 0)] });
+    ok(/^1 item ticked/.test(document.querySelector("#clPane .bar-actions .what").textContent), "a leftover that's gone from the screen isn't counted or sent any more");
+    id("syGo").click(); id("mYes").click(); await tickNow();
+    same(last("sy.clean").ids, ["a"], "only leftovers on screen are sent");
+    say({ type: "sy.done", ok: true, note: "Done.", items: [] });
+  });
+
+  // ---------- 2. a memory reading that failed ----------
+  await test("memory", async () => {
+    open("overview");
+    say(snapshot("Chrome", { mem: null, memText: "Not available", headlines: [{ kind: "memory", line: "Chrome is using 3.1 GB of memory" }] }));
+    const gauge = document.querySelector('.gauge[data-k="mem"]');
+    same(gauge.querySelector(".num b").textContent, "Not available", "the memory gauge says Not available");
+    ok(gauge.classList.contains("na"), "and shows no needle");
+    same(id("memText").textContent, "Not available", "and so does the text under it");
+    say(snapshot("Chrome"));
+    same([gauge.querySelector(".num b").textContent, id("memText").textContent], ["50", "8.0 GB of 16.0 GB in use"], "the next good reading is shown again");
+  });
+
+  // ---------- 3. nasty names stay plain text ----------
+  const NASTY = {
+    "markup": `<img src=x onerror="window.pwned=1"><x-evil>hi</x-evil><script>window.pwned=1</script>`,
+    "closing tags": `</span></div></li></ul></button><x-evil>`,
+    "double quotes": `a" data-evil="1" onmouseover="window.pwned=1" x="`,
+    "single quotes": `a' data-evil='1' onmouseover='window.pwned=1' x='`,
+    "backticks": "a` data-evil=1 ${window.pwned=1} `",
+    "ampersands": `&lt;x-evil&gt; &amp;lt; &#60;x-evil&#62; &quot; R&D`,
+    "style": `1%;background:url(https://example.invalid/x)"><x-evil>`,
+    "very long": "long-" + "W".repeat(300),
+    "very long with spaces": "word ".repeat(80),
+    "flipped ending": `photo${cp(0x202e)}gpj.exe`,
+    "isolates": `a${cp(0x2066)}b${cp(0x2067)}c${cp(0x2069)}.exe`,
+    "invisible": `Chr${cp(0x200b)}o${cp(0x200d)}m${cp(0xfeff)}e${cp(0xad)}${cp(0xe0041)}${cp(0x3164)}`,
+    "control characters": `a${cp(1)}b${cp(0x1b)}[31mc${cp(0x7f)}d${cp(0x85)}e\tf\r\ng`,
+    "object words": "constructor",
+  };
+  const BAD = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\xad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff]|[\u{e0000}-\u{e007f}]/u;
+  const squash = s => s.replace(/\s+/g, " ").trim();
+  function check(what, name) {
+    const evil = all("x-evil, [data-evil], iframe, object, embed, #v-overview img, .view img, .modal img, .toast img, main script, .modal script")
+      .concat(all("*").filter(e => [...e.attributes].some(a => a.name.startsWith("on"))));
+    ok(!evil.length && !window.pwned, `${what}: the name stays plain text`, evil.map(e => e.outerHTML.slice(0, 120)));
+    const shown = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) if (!walk.currentNode.parentElement.closest("script, #results")) shown.push(walk.currentNode.data);
+    all("[title], [aria-label]").forEach(e => shown.push(e.title, e.getAttribute("aria-label") ?? "")); all("textarea").forEach(e => shown.push(e.value));
+    ok(!shown.some(s => BAD.test(s)), `${what}: no hidden characters on screen`, shown.filter(s => BAD.test(s)));
+    const visible = document.body.innerText + " " + id("rpText")?.value;
+    if (name) ok(squash(visible).includes(squash(clean(name))), `${what}: the whole name can be read`, clean(name));
+    const m = document.querySelector("main"), wide = [...all(".view.on *"), ...all(".modal:not([hidden]) .box *")]
+      .filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.left < 0) && !e.closest("details:not([open])"); });
+    ok(m.scrollWidth <= m.clientWidth + 1 && !wide.length, `${what}: nothing is pushed off the screen`, [m.scrollWidth, m.clientWidth, ...wide.slice(0, 2).map(e => e.outerHTML.slice(0, 150))]);
+  }
+  for (const [kind, n] of Object.entries(NASTY)) await test(kind, async () => {
+    const path = `C:\\${n}\\${n}`;
+    open("overview"); say(snapshot(n));
+    for (const b of all("#tabs button")) b.click();
+    check(`Overview, ${kind}`, n);
+    say({ type: "ov.drives", drives: [drive(n)] });
+    check(`Drives, ${kind}`, n);
+
+    open("game"); say({ type: "gm.state", active: null, force: false, apps: [{ key: n, name: n, category: n, note: n, why: "big", cantReason: n, canClose: true, ticked: true }] });
+    check(`Game mode, ${kind}`, n);
+    id("gmStart").click(); check(`Game mode confirm, ${kind}`, n);
+    id("mYes").click(); await tickNow(); same(last("gm.start").keys, [n], `Game mode, ${kind}: the exact app is sent`);
+    say({ type: "gm.done", outcomes: [{ name: n, closed: false, result: n }], active: change(n) });
+    check(`Game mode on, ${kind}`, n);
+
+    open("startup"); say({ type: "st.list", items: [{ id: n, name: n, what: n, why: n, verdict: n, publisher: n, command: n, enabled: true, allUsers: true }] });
+    flip(document.querySelector(".st-sw"), false); check(`Startup, ${kind}`, n);
+    id("stApply").click(); check(`Startup confirm, ${kind}`, n);
+    id("mYes").click(); await tickNow(); same(last("st.set").ids, [n], `Startup, ${kind}: the exact entry is sent`);
+    say({ type: "st.done", items: [], problems: [n] }); check(`Startup problem note, ${kind}`, n);
+
+    open("cleanup"); document.querySelector('#clTabs [data-t="files"]').click();
+    say({ type: "cl.folders", folders: [n] });
+    say({ ...scan([{ ...file(path), detail: n, cloudNote: n }]), folders: [n] }); say({ type: "cl.folders", folders: [n] });
+    check(`Cleanup files, ${kind}`, n);
+    document.querySelector(".cl-show").click(); same(last("cl.show").path, path, `Cleanup, ${kind}: Show in folder sends the real path`);
+    document.querySelector("#clFolders button[data-f]").click(); same(last("cl.removeFolder").folder, n, `Cleanup, ${kind}: the exact folder is sent`);
+    flip(document.querySelector(".cl-one"), true); id("clGo").click(); check(`Cleanup confirm, ${kind}`, n);
+    id("mYes").click(); await tickNow(); same(last("cl.recycle").paths, [path], `Cleanup, ${kind}: the real path is sent`);
+    say({ type: "cl.done", moved: 0, size: "0 B", skipped: [{ path, why: n }] }); check(`Cleanup result, ${kind}`, n);
+    say({ type: "cl.progress", pct: 5, text: n });
+
+    say({ type: "sy.list", items: [{ id: n, name: n, what: n, warning: n, present: true, bytes: 5, partial: true, size: n }] });
+    document.querySelector('#clTabs [data-t="windows"]').click(); flip(document.querySelector(".sy-one"), true);
+    check(`Windows leftovers, ${kind}`, n); id("syGo").click(); check(`Windows leftovers confirm, ${kind}`, n); id("mNo").click();
+
+    const one = app(n, { quiet: false });
+    say({ type: "ap.list", twice: [{ name: n, note: n, keepAll: false, apps: [one] }, { name: n, note: n, keepAll: true, apps: [one] }], all: [one] });
+    document.querySelector('#clTabs [data-t="apps"]').click(); all("details").forEach(d => d.open = true);
+    check(`Apps, ${kind}`, n);
+    document.querySelector(".ap-rm").click(); check(`Uninstall confirm, ${kind}`, n);
+    id("mYes").click(); await tickNow(); same(last("ap.remove").id, one.id, `Apps, ${kind}: the exact app is sent`);
+    check(`Uninstalling, ${kind}`, n);
+    say({ type: "ap.done", ok: false, removed: false, note: n }); check(`Uninstall result, ${kind}`, n);
+
+    open("storage"); say({ type: "sx.drives", drives: [drive(n)] });
+    sxOpen("C:\\" + n); check(`Storage measuring, ${kind}`, n);
+    say({ type: "sx.level", requested: "C:\\" + n, path: "C:\\" + n, size: "5 B", bytes: 5, files: 5, partial: true, more: 3, app: one,
+      entries: [{ name: n, path, folder: true, bytes: 5, size: "5 B", files: 1, partial: true, app: one }, { name: n, path: path + "2", folder: false, bytes: 1, size: "1 B", files: 1, partial: false, app: null }] });
+    check(`Storage, ${kind}`);
+    ok(all(".sxrow .nm").every(e => e.textContent.includes(clean(n))), `Storage, ${kind}: rows show the name`);
+    document.querySelector(".sx-show").click(); same(last("sx.show").path, path, `Storage, ${kind}: the real path is sent`);
+    document.querySelector(".sxrow.folder").click(); same(last("sx.open").path, path, `Storage, ${kind}: the real folder is opened`);
+
+    open("history"); const c = change(n, { id: n, undoneAt: n, when: n, label: n, state: n });
+    say({ type: "hi.list", items: [c] }); check(`History, ${kind}`, n);
+    document.querySelector(".hi-undo").click(); check(`Undo confirm, ${kind}`, n);
+    id("mYes").click(); await tickNow(); same(last("hi.undo").id, n, `History, ${kind}: the exact change is sent`);
+    say({ type: "hi.result", ok: false, note: n, items: [c] });
+
+    open("settings"); say(settings(n)); check(`Settings, ${kind}`, n);
+    id("seReport")?.click(); say({ type: "rp.show", text: n }); check(`Test report, ${kind}`, n); id("rpClose")?.click();
+    say({ type: "error", text: n, op: "x" }); check(`Error note, ${kind}`, n);
+  });
+
+  // ---------- 4. normal names, in any language, are not touched ----------
+  await test("normal names", async () => {
+    for (const n of ["Notepad++", "O'Brien & Søn", "Ünïcôdé", "Cafe" + cp(0x301), "日本語ファイル.txt", "葛" + cp(0xe0100) + "城", "한국어", "Привет", "Ελληνικά", "Türkçe İı", "שלום.txt", "مرحبا.txt",
+      "می" + cp(0x200c) + "خواهم", "क्" + cp(0x200d) + "ष", "ไทย", cp(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467), cp(0x2764, 0xfe0f, 0x200d, 0x1f525), cp(0x1f1f8, 0x1f1ea)])
+      same(clean(n), n, `normal name unchanged: ${n}`);
+    same(clean(`photo${cp(0x202e)}gpj.exe`), "photo\ufffdgpj.exe", "a direction trick is shown as a visible mark, with the true order of letters");
+  });
+
+  // ---------- 5. history and uninstall wording ----------
+  await test("history labels", async () => {
+    open("history");
+    const un = (label, more = {}) => change("Uninstall Foo", { state: "CannotUndo", canUndo: false, note: "", label, ...more });
+    say({ type: "hi.list", items: [un("Removed"), un("Uninstaller opened"), un("Not finished", { state: "Failed" }), un(null), un("Something new", { state: "Failed" }), change("x")] });
+    same(all(".hist .chip").map(c => [c.textContent, c.className]), [["Removed", "chip good"], ["Uninstaller opened", "chip choice"], ["Not finished", "chip choice"], ["Can't undo", "chip hot"], ["Something new", "chip hot"], ["Done", "chip good"]], "a change's own label is shown, with a fitting colour");
+  });
+  await test("uninstaller only opened", async () => {
+    say({ type: "ap.list", twice: [], all: [app("Foo", { quiet: false, version: "1", publisher: "Maker", how: "its normal uninstaller" })] });
+    open("cleanup"); document.querySelector('#clTabs [data-t="apps"]').click(); document.querySelector(".ap-rm").click();
+    same(id("mYes").textContent, "Open its uninstaller", "the button says what really happens");
+    id("mYes").click(); await tickNow();
+    ok(!/remov/i.test(id("rmBar").textContent), "while opening, the bar doesn't say it is removing", id("rmBar").textContent);
+    say({ type: "ap.done", ok: true, removed: false, note: "Foo's own uninstaller is open. Follow its steps." });
+    same(id("toast").textContent, "Foo's own uninstaller is open. Follow its steps.", "the note doesn't claim it was removed");
+  });
+
+  // ---------- 6. the test report box ----------
+  await test("test report", async () => {
+    open("settings"); say(settings("x"));
+    const asked = () => sent.filter(m => m.type === "rp.copy").length, before = asked();
+    say({ type: "rp.show", text: "not asked for" });
+    ok(id("report").hidden, "a report nobody asked for doesn't pop up");
+    id("seReport").focus(); id("seReport").click();
+    same([last("rp.load"), id("report").hidden, id("seReport").disabled], [{ type: "rp.load" }, true, true], "the button asks PitStop for the report");
+    say({ type: "rp.show", text: "PitStop 0.3.2\nWindows 11\n  2 drives" });
+    ok(!id("report").hidden && id("rpText").value === "PitStop 0.3.2\nWindows 11\n  2 drives", "the exact text is shown first, line by line", id("rpText").value);
+    same(asked(), before, "nothing is copied until Copy is pressed");
+    ok(id("rpText").readOnly && getComputedStyle(id("rpText")).userSelect === "text", "the text can be selected but not changed");
+    ok(/nothing is sent/i.test(id("report").textContent) && /names and folders are taken out/i.test(id("report").textContent), "it says nothing is sent and names are taken out");
+    same(document.activeElement.id, "rpText", "the keyboard starts in the box");
+    ok(document.querySelector("main").inert && document.querySelector(".side").inert, "the keyboard can't reach the screen behind");
+    id("rpCopy").click(); same(last("rp.copy"), { type: "rp.copy" }, "Copy sends no text, only the request");
+    say({ type: "rp.copied", ok: true }); ok(/^Copied/.test(id("rpSaid").textContent), "it says when it was copied");
+    say({ type: "rp.copied", ok: false }); ok(/didn't work/.test(id("rpSaid").textContent), "and when it wasn't");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    ok(id("report").hidden && !document.querySelector("main").inert, "Escape closes it");
+    same(document.activeElement.id, "seReport", "and the keyboard is back on the button");
+    id("seReport").click(); say({ type: "error", text: "no", op: "rp.load" });
+    ok(!id("seReport").disabled && id("report").hidden, "after an error the button works again");
+  });
+  await test("menu by keyboard", async () => {
+    const nav = document.querySelector('.nav[data-view="history"]'); nav.focus();
+    nav.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    ok(document.activeElement === nav && id("v-history").classList.contains("on"), "the side menu works with the keyboard");
+  });
+  await test("promise", async () => {
+    const t = squash(document.querySelector(".promise").textContent);
+    ok(/Every change can be undone in History, except removing apps and Windows leftovers/.test(t), "the side panel says what can't be undone", t);
+    ok(!/never deleted for good/.test(id("v-cleanup").querySelector(".sub").textContent), "Cleanup doesn't promise that Windows leftovers can come back");
+  });
+
+  same(pageErrors, [], "no errors in the page");
+  const out = document.createElement("pre"); out.id = "results"; out.dataset.failed = failed; out.dataset.total = lines.length;
+  out.textContent = "\n" + lines.join("\n") + "\n"; document.body.appendChild(out);
+})();

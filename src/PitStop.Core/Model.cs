@@ -14,9 +14,13 @@ public sealed record AppUsage(string Name, double CpuPercent, long MemoryBytes, 
 /// <summary>Everything the screen shows for one tick. Null means "could not be measured".</summary>
 public sealed record Snapshot(
     double? CpuPercent,
-    long MemUsed,
-    long MemTotal,
+    long? MemUsed,
+    long? MemTotal,
     double? DiskActivePercent,
     double? GpuPercent,
     IReadOnlyList<AppUsage> Apps,
-    DateTime TakenAt);
+    DateTime TakenAt)
+{
+    /// <summary>Share of the PC's memory in use, or null when the reading failed.</summary>
+    public double? MemPercent => MemUsed is { } used && MemTotal is > 0 ? 100.0 * used / MemTotal.Value : null;
+}

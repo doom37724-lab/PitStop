@@ -9,6 +9,27 @@ const ICONS = {
 };
 const QUIET = /^Nothing |can't read/;
 
+// ---- names are always plain text ----
+// File, app and folder names come from outside PitStop, so a name can hold anything: page code, quotes, or hidden characters
+// that make "photo[flip]gpj.exe" look like "photoexe.jpg". Everything shown goes through these (screens.js uses them too):
+//   h(text)    for text and tooltips: hidden characters are made harmless, page code becomes ordinary letters
+//   attr(text) for data-... values PitStop sends back: the exact name, only made safe to sit inside quotes
+//   plain(text) for textContent, which needs no page-code escaping
+// Left alone: accents, emoji, and the joiners that Persian, Hindi and similar scripts need after a letter.
+const JOINS_BEFORE = String.raw`(?<=(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}])`;
+const HIDDEN = new RegExp(String.raw`(?!${JOINS_BEFORE})[\u200C\u200D]`            // joiners where they mean nothing
+  + String.raw`|[\u202A-\u202E\u2066-\u2069]`                                      // direction changers
+  + String.raw`|[\0-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\p{Cs}]`                        // control characters, broken halves
+  + String.raw`|[\xAD\u034F\u115F\u1160\u17B4\u17B5\u180E\u200B\u2060-\u2065\u206A-\u206F\u3164\uFEFF\uFFA0\uFFF0-\uFFFB\u{E0000}-\u{E00FF}]`, "gu"); // invisible ones
+const SIDE_MARKS = /[\u200E\u200F\u061C]/g;   // normal in Hebrew and Arabic names, and nothing to see: just left out
+const plain = (s, keepLines = false) => {
+  const t = String(s ?? "").replace(SIDE_MARKS, "").replace(HIDDEN, "\uFFFD");
+  return keepLines ? t.replace(/\r\n?|[\u2028\u2029]/g, "\n") : t.replace(/[\t\r\n\u2028\u2029]+/g, " ");
+};
+const attr = s => String(s ?? "").replace(/[&<>"'`\t\r\n]/g, c => `&#${c.charCodeAt(0)};`);
+const h = s => attr(plain(s));
+const num = n => Number.isFinite(+n) ? +n : 0;   // numbers that go into styles and text
+
 // ---- gauges: a 270° speedometer arc with tick marks ----
 const START = 135, SWEEP = 270, CX = 100, CY = 100, R = 78;
 const pt = (deg, r) => { const a = deg * Math.PI / 180; return [CX + r * Math.cos(a), CY + r * Math.sin(a)]; };
@@ -59,20 +80,19 @@ document.getElementById("tabs").addEventListener("click", e => {
   if (last) drawList(last);
 });
 function setText(id, t) { const el = document.getElementById(id); if (el.textContent !== t) el.textContent = t; }
-function setHtml(id, html) { const el = document.getElementById(id); if (el.innerHTML !== html) el.innerHTML = html; }
-const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// compared with what was last put there (the browser writes the same page code back a little differently)
+function setHtml(id, html) { const el = document.getElementById(id); if (el.lastHtml !== html) { el.lastHtml = html; el.innerHTML = html; } }
 
 function drawList(s) {
   const items = s.lists[tab] || [];
   const top = Math.max(0.0001, ...items.map(i => i.share)); // longest bar = busiest program
-  const ol = document.getElementById("list");
   if (tab === "gpu" && s.gpu === null) {
-    ol.innerHTML = `<li class="empty">PitStop can't read the graphics card on this PC. Its driver may be too old, or this may be a virtual machine.</li>`;
+    setHtml("list", `<li class="empty">PitStop can't read the graphics card on this PC. Its driver may be too old, or this may be a virtual machine.</li>`);
   } else {
     setHtml("list", items.map((it, i) => `
-      <li title="${esc(it.line)}"><span class="rank">${i + 1}</span>
-        <div><div class="nm">${esc(it.name)}</div><div class="bar"><i style="width:${Math.max(1.5, 100 * it.share / top).toFixed(0)}%"></i></div></div>
-        <span class="v">${esc(it.value)}</span></li>`).join(""));
+      <li title="${h(it.line)}"><span class="rank">${i + 1}</span>
+        <div><div class="nm">${h(it.name)}</div><div class="bar"><i style="width:${Math.max(1.5, 100 * it.share / top).toFixed(0)}%"></i></div></div>
+        <span class="v">${h(it.value)}</span></li>`).join(""));
   }
   document.getElementById("listNote").textContent = NOTES[tab];
 }
@@ -82,7 +102,7 @@ const analyze = document.getElementById("analyze");
 function analyzing(pct, text) {
   document.getElementById("aval").style.strokeDashoffset = 100 - pct;
   document.getElementById("apct").textContent = Math.round(pct) + "%";
-  if (text) document.getElementById("astep").textContent = text;
+  if (text) document.getElementById("astep").textContent = plain(text);
 }
 let staleTimer;
 function markLive() {
@@ -96,9 +116,9 @@ function markLive() {
 function onSnapshot(s) {
   last = s;
   setGauge("cpu", s.cpu); setGauge("mem", s.mem); setGauge("disk", s.disk); setGauge("gpu", s.gpu);
-  setText("memText", s.memText + " in use");
-  setHtml("headlines", s.headlines.map(h =>
-    `<li class="${QUIET.test(h.line) ? "quiet" : ""}"><span class="ic">${ICONS[h.kind]}</span><span>${esc(h.line)}</span></li>`).join(""));
+  setText("memText", s.mem === null || s.mem === undefined ? "Not available" : plain(s.memText) + " in use");
+  setHtml("headlines", s.headlines.map(x =>
+    `<li class="${QUIET.test(x.line) ? "quiet" : ""}"><span class="ic">${ICONS[x.kind] ?? ""}</span><span>${h(x.line)}</span></li>`).join(""));
   setText("counts", `${s.programs} programs running (${s.processes} processes).`);
   drawList(s);
   markLive();
@@ -106,13 +126,13 @@ function onSnapshot(s) {
 }
 
 // ---- drive space card ----
-const pctUsed = d => 100 * (d.total - d.free) / d.total;
+const pctUsed = d => num(100 * (d.total - d.free) / d.total);
 window.PitStopDriveHtml = (drives, onPath) => drives.map(d => {
   const u = pctUsed(d);
-  return `<button class="drive${onPath && onPath.toUpperCase().startsWith(d.name.toUpperCase()) ? " on" : ""}" data-root="${esc(d.name)}\\">
-    <div class="dn">${esc(d.name)} <span>${esc(d.label)}</span></div>
+  return `<button class="drive${onPath && onPath.toUpperCase().startsWith(d.name.toUpperCase()) ? " on" : ""}" data-root="${attr(d.name)}\\">
+    <div class="dn">${h(d.name)} <span>${h(d.label)}</span></div>
     <div class="dbar ${u >= 95 ? "hot" : u >= 85 ? "warn" : ""}"><i style="width:${u.toFixed(1)}%"></i></div>
-    <div class="df"><b>${esc(d.freeText)} free</b> of ${esc(d.totalText)}</div></button>`;
+    <div class="df"><b>${h(d.freeText)} free</b> of ${h(d.totalText)}</div></button>`;
 }).join("");
 window.PitStopDrives = drives => {
   const el = document.getElementById("ovDrives");

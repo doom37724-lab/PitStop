@@ -18,7 +18,7 @@ public sealed class Sampler : IDisposable
         long now = Stopwatch.GetTimestamp();
         var procs = ProcessReader.ReadAll();
         var cpu = _sys.CpuPercent();
-        var (used, total) = SystemReader.Memory();
+        var mem = SystemReader.Memory();
         var pdh = full ? _pdh.Collect() : Pdh.Skipped;
 
         long elapsed100ns = _prevTicks == 0 ? 0 : (long)((now - _prevTicks) * (1e7 / Stopwatch.Frequency));
@@ -27,7 +27,7 @@ public sealed class Sampler : IDisposable
         _names.Prune(procs);
         _prev = procs;
         _prevTicks = now;
-        return new Snapshot(cpu, used, total, pdh.DiskActive, pdh.GpuTotal, apps, DateTime.Now);
+        return new Snapshot(cpu, mem?.used, mem?.total, pdh.DiskActive, pdh.GpuTotal, apps, DateTime.Now);
     }
 
     public void Dispose() => _pdh.Dispose();
