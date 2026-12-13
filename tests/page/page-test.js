@@ -212,6 +212,26 @@
     same(id("toast").textContent, "Foo's own uninstaller is open. Follow its steps.", "the note doesn't claim it was removed");
   });
 
+  await test("refused and changed apps", async () => {
+    const asked = t => sent.filter(m => m.type === t).length, apps = more => say({ type: "ap.list", twice: [], all: [app("Foo", more)] });
+    open("cleanup"); document.querySelector('#clTabs [data-t="apps"]').click();
+    apps({ refusal: "Its uninstaller is a <b>script</b>." });
+    const before = asked("ap.remove");
+    document.querySelector(".ap-rm").click();
+    ok(/can't uninstall Foo/.test(id("mTitle").textContent) && id("mBody").textContent.includes("Its uninstaller is a <b>script</b>."), "a refused app says why, in a box", id("mBody").textContent);
+    id("mYes").click(); await tickNow();
+    same([asked("ap.remove"), id("modal").hidden], [before, true], "and nothing is asked of PitStop");
+    apps({ admin: true }); document.querySelector(".ap-rm").click();
+    ok(/admin rights/.test(id("mBody").textContent), "an app for everyone says Windows will ask for admin rights"); id("mNo").click(); await tickNow();
+    apps({ admin: false }); document.querySelector(".ap-rm").click();
+    ok(!/admin rights/.test(id("mBody").textContent), "an app just for you doesn't"); id("mYes").click(); await tickNow();
+    let loads = asked("ap.load");
+    say({ type: "ap.done", ok: false, removed: false, note: "Foo's uninstall command changed." });
+    same(asked("ap.load"), loads + 1, "after a refusal the list is read again"); loads++;
+    say({ type: "ap.gone" });
+    same(asked("ap.load"), loads + 1, "and also when an opened uninstaller has finished");
+  });
+
   // ---------- 6. the test report box ----------
   await test("test report", async () => {
     open("settings"); say(settings("x"));

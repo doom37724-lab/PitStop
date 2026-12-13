@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PitStop.Core\PitStop.Core.csproj" />
+    <!-- for BridgeTests: the part between the page and the rest. No window is ever opened. -->
+    <ProjectReference Include="..\..\src\PitStop.App\PitStop.App.csproj" />
     <ProjectReference Include="..\PitStopDummy\PitStopDummy.csproj" />
   </ItemGroup>
 

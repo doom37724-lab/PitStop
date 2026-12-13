@@ -24,5 +24,5 @@ be published, and you'll be credited in the release notes unless you'd rather no
 ## Good to know
 
 PitStop changes settings on your PC, so it is built to be careful: it looks first, changes
-nothing until you pick it, and can undo what it changed. The installer on the Releases page is
-built from the code in this repository.
+nothing until you pick it, and can undo what it changed, except removed apps and Windows
+leftovers. The installer on the Releases page is built from the code in this repository.

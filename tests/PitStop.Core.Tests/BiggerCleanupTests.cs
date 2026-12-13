@@ -27,9 +27,8 @@ public class BiggerCleanupTests
     [Fact]
     public void Windows_cleaner_refuses_anything_not_on_the_list()
     {
-        var (ok, error) = SystemCleanup.Clean(["windows-old", "DownloadsFolder"]);
-        Assert.False(ok); Assert.Contains("Refused", error);
-        Assert.False(SystemCleanup.Clean([]).ok);
+        Assert.Equal(AdminExit.UnknownItem, SystemCleanup.RunCleaner(["windows-old", "DownloadsFolder"]));
+        Assert.Equal(AdminExit.UnknownItem, SystemCleanup.RunCleaner([]));
     }
 
     [Fact]

@@ -100,13 +100,6 @@ public static class SystemCleanup
         return (sum, denied);
     }
 
-    /// <summary><see cref="RunCleaner"/> with the answer in words.</summary>
-    public static (bool ok, string? error) Clean(IReadOnlyCollection<string> ids)
-    {
-        var r = RunCleaner(ids);
-        return r == AdminExit.Done ? (true, null) : (false, r == AdminExit.UnknownItem ? "Refused: unknown cleanup item." : AdminTask.Explain((int)r));
-    }
-
     /// <summary>
     /// ADMIN ONLY (run inside the admin helper). Ticks the chosen Disk Cleanup handlers under PitStop's own profile
     /// number, runs Windows' cleaner with it, then removes PitStop's ticks again. Only ids from <see cref="Items"/> are accepted.

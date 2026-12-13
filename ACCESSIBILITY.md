@@ -5,7 +5,7 @@ The goal is for PitStop to be usable by as many people as possible.
 ## What works today
 
 - PitStop explains each change in plain words before doing anything, and nothing changes until you pick it.
-- Changes can be undone, so trying something is never a trap.
+- Changes can be undone, except removing apps and Windows leftovers. PitStop says so before you confirm those.
 
 ## Known limits
 

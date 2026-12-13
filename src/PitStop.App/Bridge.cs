@@ -14,7 +14,7 @@ namespace PitStop.App;
 /// </summary>
 sealed class Bridge
 {
-    readonly History _history = new();
+    readonly History _history;
     readonly GameMode _game;
     readonly Startup _startup;
     readonly Cleanup _cleanup;
@@ -34,8 +34,10 @@ sealed class Bridge
     /// <summary>
     /// What the last Cleanup scan offered, with each file's size and change time then. Only these files can be sent to the
     /// Recycle Bin, and only while they're unchanged: the page can't ask for any other file.
+    /// Roots = the folders that scan started from; Cleanup checks again that each file is really inside one of them.
     /// </summary>
-    volatile Dictionary<string, ScannedFile>? _lastScan;
+    volatile LastScan? _lastScan;
+    sealed record LastScan(Dictionary<string, ScannedFile> Files, string[] Roots);
     sealed record ScannedFile(long Size, DateTime WrittenUtc, string? DuplicateOf, long KeptSize);
 
     /// <summary>Changes run one at a time (two at once could undo the same thing twice, or race on the history).</summary>
@@ -43,15 +45,33 @@ sealed class Bridge
     /// <summary>Uninstalls and Windows' cleaner can take minutes; they get their own "one at a time" so other changes aren't stuck behind them.</summary>
     readonly SemaphoreSlim _removeGate = new(1, 1), _systemGate = new(1, 1);
 
-    public Bridge(Func<AppSettings> getSettings, Func<Func<AppSettings, AppSettings>, AppSettings> updateSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi)
+    // these can be swapped so the tests never look through the real drives or touch the real clipboard
+    internal Func<AppSettings, CleanupFolders> FoldersToScan { get; init; } =
+        s => CleanupFolders.Default(s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : null) with { Drives = CleanupFolders.FixedDrives() };
+    internal Action<string> ToClipboard { get; init; } = text => Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 100);
+
+    /// <summary>history and apps are only given by the tests (made-up ones); PitStop itself uses the real ones.</summary>
+    public Bridge(Func<AppSettings> getSettings, Func<Func<AppSettings, AppSettings>, AppSettings> updateSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi,
+        History? history = null, Func<History, InstalledApps>? apps = null)
     {
+        _history = history ?? new();
         _getSettings = getSettings; _updateSettings = updateSettings; _post = post; _owner = owner; _onUi = onUi;
         _game = new GameMode(_history);
         _startup = new Startup(_history, RunAsAdmin);
         _cleanup = new Cleanup(_history);
-        _apps = new InstalledApps(_history);
+        _apps = apps?.Invoke(_history) ?? new InstalledApps(_history);
+        _apps.Updated += UninstallerEnded;
         _system = new SystemCleanupRecord(_history);
         _history.Register(_game); _history.Register(_startup); _history.Register(_cleanup); _history.Register(_apps); _history.Register(_system);
+    }
+
+    /// <summary>An uninstaller the owner was clicking through has ended (this comes from a background thread): bring the screens up to date.</summary>
+    void UninstallerEnded(Change c)
+    {
+        bool removed = c.Label == InstalledApps.Removed;
+        if (removed) _storage.Forget();
+        Send("hi.list", new { items = HistoryView() });
+        if (removed) Send("ap.gone", new { });
     }
 
     void Send(string type, object payload)
@@ -187,8 +207,9 @@ sealed class Bridge
                 try
                 {
                     var (items, folders) = ScanOwnFiles(s, days, progress, cts.Token);
-                    _lastScan = items.GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
+                    var files = items.GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
                         .ToDictionary(i => i.Path, i => new ScannedFile(i.Size, WrittenUtc(i.Path), i.DuplicateOf, i.DuplicateOf is null ? 0 : SizeOf(i.DuplicateOf)), StringComparer.OrdinalIgnoreCase);
+                    _lastScan = new(files, [folders.Temp, folders.Downloads, .. folders.DuplicateFolders, .. folders.Drives]);
                     Send("cl.list", new { items, folders = folders.DuplicateFolders, days, downloads = folders.Downloads, drives = folders.Drives });
                 }
                 catch (OperationCanceledException) { }
@@ -206,7 +227,7 @@ sealed class Bridge
                     var refused = new List<(string path, string why)>();
                     foreach (var p in asked.Distinct(StringComparer.OrdinalIgnoreCase))
                     {
-                        if (scan is null || !scan.TryGetValue(p, out var was)) refused.Add((p, "It wasn't in PitStop's last look, so PitStop left it alone."));
+                        if (scan is null || !scan.Files.TryGetValue(p, out var was)) refused.Add((p, "It wasn't in PitStop's last look, so PitStop left it alone."));
                         else if (!File.Exists(p)) refused.Add((p, "It's already gone."));
                         else if (SizeOf(p) != was.Size || WrittenUtc(p) != was.WrittenUtc) refused.Add((p, "It changed since PitStop looked, so PitStop left it alone. Look again to see it as it is now."));
                         else if (was.DuplicateOf is { } keep && (!File.Exists(keep) || SizeOf(keep) != was.KeptSize))
@@ -218,7 +239,7 @@ sealed class Bridge
                         Send("cl.done", new { change = (object?)null, moved = 0, size = Explain.Bytes(0), skipped = refused.Select(x => new { x.path, x.why }) });
                         return;
                     }
-                    var (change, moved, bytes, skipped) = _cleanup.Recycle(allowed, _owner());
+                    var (change, moved, bytes, skipped) = _cleanup.Recycle(allowed, _owner(), scan!.Roots); // something is allowed, so there was a scan
                     if (moved > 0) _storage.Forget();
                     Send("cl.done", new { change = ChangeView(change), moved, size = Explain.Bytes(bytes), skipped = skipped.Concat(refused).Select(x => new { path = x.path, why = x.why }) });
                 });
@@ -327,7 +348,7 @@ sealed class Bridge
                     var byFolder = _apps.List().Where(a => a.Location is not null && !InstalledApps.IsSideBySide(a.Name) && a.Name != "PitStop")
                         .GroupBy(a => a.Location!, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
                         .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-                    object? AppFor(string p) => byFolder.TryGetValue(p.TrimEnd('\\'), out var a) ? new { a.Id, a.Name, a.Version, quiet = InstalledApps.PlanFor(a).Quiet, how = InstalledApps.PlanFor(a).How } : null;
+                    object? AppFor(string p) => byFolder.TryGetValue(p.TrimEnd('\\'), out var a) ? AppView(a) : null;
                     Send("sx.level", new
                     {
                         level.Path, requested, level.Bytes, size = Explain.Bytes(level.Bytes), level.Files, level.Partial, app = AppFor(level.Path),
@@ -355,7 +376,7 @@ sealed class Bridge
 
             // ---------- history ----------
             case "hi.load":
-                Send("hi.list", new { items = _history.Items.Select(ChangeView) });
+                Send("hi.list", new { items = HistoryView() });
                 break;
             case "hi.undo":
             {
@@ -364,7 +385,7 @@ sealed class Bridge
                 {
                     var (ok, note) = _history.Undo(id);
                     if (ok) _storage.Forget();
-                    Send("hi.result", new { ok, note, items = _history.Items.Select(ChangeView) });
+                    Send("hi.result", new { ok, note, items = HistoryView() });
                 });
                 break;
             }
@@ -380,7 +401,7 @@ sealed class Bridge
                 {
                     ok = notes.Count == 0,
                     note = results.Count == 0 ? "There was nothing to undo." : $"Put back {okCount} of {results.Count} changes." + (notes.Count > 0 ? " " + string.Join(" ", notes) : ""),
-                    items = _history.Items.Select(ChangeView),
+                    items = HistoryView(),
                 });
                 break;
             }
@@ -400,7 +421,7 @@ sealed class Bridge
                 // the clipboard only works from the window's own thread, and another program can be holding it for a moment: try a few times
                 bool ok = _shownReport is { } report && _onUi(() =>
                 {
-                    try { Clipboard.SetDataObject(report, copy: true, retryTimes: 5, retryDelay: 100); return "ok"; }
+                    try { ToClipboard(report); return "ok"; }
                     catch (ExternalException ex) { ErrorLog.Shared.Add("copying the test report", ex); return null; }
                 }) == "ok";
                 Send("rp.copied", new { ok });
@@ -494,7 +515,7 @@ sealed class Bridge
     /// <summary>Your own files: temp, Downloads, the folders you added, and big old files + duplicates on every drive. Low priority.</summary>
     public (List<CleanupItem> items, CleanupFolders folders) ScanOwnFiles(AppSettings s, int days, IProgress<(int pct, string text)>? progress, CancellationToken ct = default)
     {
-        var folders = CleanupFolders.Default(s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : null) with { Drives = CleanupFolders.FixedDrives() };
+        var folders = FoldersToScan(s);
         var old = Thread.CurrentThread.Priority;
         Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
         try { return (_cleanup.Scan(folders, days, progress: progress, ct: ct), folders); }
@@ -525,16 +546,28 @@ sealed class Bridge
             .Select(d => (object)new { name = d.Name.TrimEnd('\\'), label = string.IsNullOrWhiteSpace(d.VolumeLabel) ? "Local disk" : d.VolumeLabel, total = d.TotalSize, free = d.AvailableFreeSpace,
                 totalText = Explain.Bytes(d.TotalSize), freeText = Explain.Bytes(d.AvailableFreeSpace) }).ToArray();
 
-    static object AppView(InstalledApp a) => new
+    /// <summary>refusal = why PitStop won't uninstall it (null when it can); admin = Windows will ask for admin rights first.</summary>
+    static object AppView(InstalledApp a)
     {
-        a.Id, a.Name, a.Publisher, a.Version, installed = a.Installed?.ToString("d MMM yyyy"), bytes = a.Bytes, size = a.Bytes is long b ? Explain.Bytes(b) : null,
-        a.PerUser, sideBySide = InstalledApps.IsSideBySide(a.Name) || a.Name == "PitStop", a.Location,
-        quiet = a.Uninstall is not null && InstalledApps.PlanFor(a).Quiet,
-    };
+        var plan = InstalledApps.PlanFor(a);   // worked out once: it looks at the uninstaller file
+        return new
+        {
+            a.Id, a.Name, a.Publisher, a.Version, installed = a.Installed?.ToString("d MMM yyyy"), bytes = a.Bytes, size = a.Bytes is long b ? Explain.Bytes(b) : null,
+            a.PerUser, sideBySide = InstalledApps.IsSideBySide(a.Name) || a.Name == "PitStop", a.Location,
+            quiet = plan.Quiet, how = plan.How, refusal = plan.Refusal, admin = plan.Admin,
+        };
+    }
+
+    /// <summary>The history as the page shows it. An uninstaller that was only opened may have finished since the last look, so that's checked first.</summary>
+    IEnumerable<object?> HistoryView()
+    {
+        _apps.RefreshOpened();
+        return _history.Items.Select(ChangeView);
+    }
 
     static object? ChangeView(Change? c) => c is null ? null : new
     {
-        c.Id, when = c.When.ToString("ddd d MMM, h:mm tt"), c.Kind, c.Title, c.Lines, state = c.State.ToString(), c.Note, c.CanUndo,
+        c.Id, when = c.When.ToString("ddd d MMM, h:mm tt"), c.Kind, c.Title, c.Lines, state = c.State.ToString(), c.Label, c.Note, c.CanUndo,
         undoneAt = c.UndoneAt?.ToString("ddd d MMM, h:mm tt"),
     };
 

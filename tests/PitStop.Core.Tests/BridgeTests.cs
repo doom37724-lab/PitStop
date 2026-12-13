@@ -1,0 +1,246 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+using PitStop.App;
+
+namespace PitStop.Core.Tests;
+
+/// <summary>
+/// The part between the page and the rest of PitStop, without a window: messages go in, answers are collected.
+/// Made-up files, a made-up list of apps in its own test key, its own history file and a stand-in clipboard. Nothing real is changed.
+/// </summary>
+public class BridgeTests : IDisposable
+{
+    readonly string _dir = Directory.CreateTempSubdirectory("PitStopTest-").FullName;
+    readonly string _key = @"Software\PitStop-Tests-" + Guid.NewGuid().ToString("N")[..8];
+    readonly History _history;
+    readonly List<JsonElement> _answers = [];
+    readonly List<string> _copied = [];
+    readonly List<string> _links = [];
+    readonly Bridge _bridge;
+    AppSettings _settings = new();
+    CleanupFolders _folders;
+    Func<ProcessStartInfo, Process?> _start = _ => throw new InvalidOperationException("nothing should have been started");
+
+    public BridgeTests()
+    {
+        _folders = new(Dir("temp"), Dir("downloads"), []);
+        _history = new(Path.Combine(_dir, "history", "history.json"));
+        _bridge = new(() => _settings, f => _settings = f(_settings), j => { lock (_answers) _answers.Add(JsonDocument.Parse(j).RootElement.Clone()); }, () => 0, f => f(), _history,
+            h => new(h)
+            {
+                Places = [(Registry.CurrentUser, _key, true)], Start = psi => _start(psi), RunningAsAdmin = () => false, FindLaunchers = () => new(null, null),
+                Wait = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(20), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(50)),
+            })
+        { FoldersToScan = _ => _folders, ToClipboard = _copied.Add };
+    }
+
+    public void Dispose()
+    {
+        _history.UndoAll();                                                       // nothing of ours stays in the Recycle Bin
+        Registry.CurrentUser.DeleteSubKeyTree(_key, false);
+        foreach (var l in _links) try { Directory.Delete(l, false); } catch { }   // the links themselves, never what they point to
+        try { Directory.Delete(_dir, true); } catch { }
+    }
+
+    string Dir(params string[] parts) { var d = Path.Combine([_dir, .. parts]); Directory.CreateDirectory(d); return d; }
+
+    static string Old(string dir, string name, byte fill = 1)
+    {
+        var p = Path.Combine(dir, name);
+        File.WriteAllBytes(p, Enumerable.Repeat(fill, 10).ToArray());
+        var t = new DateTime(2025, 1, 1, 12, 0, 0);
+        File.SetCreationTime(p, t); File.SetLastWriteTime(p, t); File.SetLastAccessTime(p, t);
+        return p;
+    }
+
+    string Junction(string link, string target)
+    {
+        using var p = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true })!;
+        p.WaitForExit();
+        Assert.True(Directory.Exists(link), "mklink /J failed");
+        _links.Add(link);
+        return link;
+    }
+
+    void Register(string sub, string name, string cmd)
+    {
+        using var k = Registry.CurrentUser.CreateSubKey(_key + "\\" + sub);
+        k.SetValue("DisplayName", name); k.SetValue("UninstallString", cmd);
+    }
+    string Id(string sub) => $@"HKCU\{_key}\{sub}";
+    Change OpenedEarlier(string sub, string name) =>
+        _history.Finish(_history.Begin("uninstall", "Uninstall " + name, [name], new { Id = Id(sub), Name = name }).Id, ChangeState.CannotUndo, "Opened it.", label: InstalledApps.Opened);
+
+    /// <summary>Sends a message like the page does, and waits for the next answer of one kind (or an error).</summary>
+    JsonElement Ask(object message, string answer) { int from; lock (_answers) from = _answers.Count; _bridge.Handle(JsonSerializer.Serialize(message)); return Next(from, answer); }
+    JsonElement Next(int from, string answer)
+    {
+        for (var sw = Stopwatch.StartNew(); sw.Elapsed < TimeSpan.FromSeconds(60); Thread.Sleep(20))
+            lock (_answers)
+                foreach (var a in _answers.Skip(from))
+                {
+                    var t = a.GetProperty("type").GetString();
+                    if (t == answer) return a;
+                    Assert.False(t == "error", a.ToString());
+                }
+        throw new TimeoutException("no answer: " + answer);
+    }
+    static string? Text(JsonElement e, string name) => e.GetProperty(name).GetString();
+
+    // ---------- history and uninstalling ----------
+
+    [Fact]
+    public void Opening_history_first_checks_uninstallers_that_were_only_opened()
+    {
+        Register("Still", "Still Here", "x");
+        OpenedEarlier("Still", "Still Here"); OpenedEarlier("Gone", "Gone App");
+        var items = Ask(new { type = "hi.load" }, "hi.list").GetProperty("items").EnumerateArray().ToDictionary(i => Text(i, "title")!, i => Text(i, "label"));
+        Assert.Equal("Removed", items["Removed Gone App"]);
+        Assert.Equal("Not finished", items["Uninstall Still Here"]);
+    }
+
+    [Fact]
+    public void Undo_answers_with_an_up_to_date_history_too()
+    {
+        OpenedEarlier("Gone", "Gone App");
+        foreach (var ask in new object[] { new { type = "hi.undo", id = "none" }, new { type = "hi.undoAll" } })
+        {
+            var item = Ask(ask, "hi.result").GetProperty("items").EnumerateArray().Single();
+            Assert.Equal(("Removed Gone App", "Removed"), (Text(item, "title"), Text(item, "label")));
+        }
+    }
+
+    [Fact]
+    public void Apps_say_how_they_are_removed_or_why_not()
+    {
+        var exe = Path.Combine(Dir("App"), "unins000.exe"); File.WriteAllText(exe, "Inno Setup");
+        Register("Good", "Good App", $"\"{exe}\""); Register("Script", "Script App", "cmd /c something");
+        var all = Ask(new { type = "ap.load" }, "ap.list").GetProperty("all").EnumerateArray().ToDictionary(a => Text(a, "name")!);
+        Assert.True(all["Good App"].GetProperty("quiet").GetBoolean());
+        Assert.Null(Text(all["Good App"], "refusal")); Assert.Equal("quietly", Text(all["Good App"], "how"));
+        Assert.False(all["Good App"].GetProperty("admin").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(Text(all["Script App"], "refusal")));
+
+        var done = Ask(new { type = "ap.remove", id = Id("Script") }, "ap.done");                       // asked anyway: nothing is started
+        Assert.False(done.GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public void The_storage_screen_knows_why_an_app_cant_be_uninstalled()
+    {
+        var home = Dir("Script App"); File.WriteAllText(Path.Combine(home, "readme.txt"), "x");
+        Register("Script", "Script App", "cmd /c something");
+        using (var k = Registry.CurrentUser.OpenSubKey(_key + @"\Script", true)) k!.SetValue("InstallLocation", home);
+        var app = Ask(new { type = "sx.open", path = home }, "sx.level").GetProperty("app");
+        Assert.Equal("Script App", Text(app, "name")); Assert.False(string.IsNullOrWhiteSpace(Text(app, "refusal")));
+    }
+
+    [Fact]
+    public void History_updates_by_itself_when_an_opened_uninstaller_finishes()
+    {
+        var exe = Path.Combine(Dir("App"), "uninstall.exe"); File.WriteAllText(exe, "x");
+        Register("Some", "Some App", $"\"{exe}\"");
+        Process? open = null;   // a stand-in for an open uninstaller: waits a minute, no window
+        _start = _ => { var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "ping.exe"), "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true })!; open = Process.GetProcessById(p.Id); return p; };
+        try
+        {
+            var done = Ask(new { type = "ap.remove", id = Id("Some") }, "ap.done");
+            Assert.False(done.GetProperty("removed").GetBoolean());
+            Assert.Equal("Uninstaller opened", Text(done.GetProperty("change"), "label"));
+            int from; lock (_answers) from = _answers.Count;
+            Registry.CurrentUser.DeleteSubKeyTree(_key + @"\Some", false);
+            Next(from, "ap.gone");                                                                      // nobody asked for this one
+            Assert.Equal("Removed", Text(Next(from, "hi.list").GetProperty("items").EnumerateArray().Single(), "label"));
+        }
+        finally { try { open?.Kill(); } catch { } open?.Dispose(); }
+    }
+
+    // ---------- cleanup ----------
+
+    [Fact]
+    public void Only_offered_files_are_recycled_and_they_come_back()
+    {
+        var file = Old(_folders.Downloads, "old.txt"); var other = Old(_dir, "never-offered.txt");
+        Assert.Equal(file, Text(Ask(new { type = "cl.scan" }, "cl.list").GetProperty("items").EnumerateArray().Single(), "path"));
+        var done = Ask(new { type = "cl.recycle", paths = new[] { file, other } }, "cl.done");
+        Assert.Equal(1, done.GetProperty("moved").GetInt32());
+        Assert.Equal(other, Text(done.GetProperty("skipped").EnumerateArray().Single(), "path"));
+        Assert.False(File.Exists(file)); Assert.True(File.Exists(other));
+        Assert.True(Ask(new { type = "hi.undo", id = Text(done.GetProperty("change"), "id") }, "hi.result").GetProperty("ok").GetBoolean());
+        Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public void A_cleanup_recorded_by_an_older_pitstop_can_still_be_undone()
+    {
+        var file = Old(_folders.Downloads, "old.txt");
+        Ask(new { type = "cl.scan" }, "cl.list");
+        var id = Text(Ask(new { type = "cl.recycle", paths = new[] { file } }, "cl.done").GetProperty("change"), "id")!;
+        using var data = JsonDocument.Parse(_history.Get(id)!.Data);                                    // before 0.3.2 only the list of files was kept
+        _history.Finish(id, ChangeState.Done, data: new { Files = data.RootElement.GetProperty("Files").Clone() });
+        Assert.DoesNotContain("RealPaths", _history.Get(id)!.Data);
+        Assert.True(Ask(new { type = "hi.undo", id }, "hi.result").GetProperty("ok").GetBoolean());
+        Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public void Only_the_folders_of_the_scan_on_screen_are_trusted()
+    {
+        var sub = Dir("downloads", "sub"); var precious = Dir("precious");
+        var picked = Old(sub, "f.txt"); var mine = Old(precious, "f.txt", 2);                          // same name, size and date
+        Ask(new { type = "cl.scan" }, "cl.list");
+        Directory.Move(sub, Path.Combine(_dir, "moved-away")); Junction(sub, precious);
+        _folders = new(Dir("temp"), sub, []);                                                           // a later look in the background starts at the link itself
+        _bridge.ScanOwnFiles(_settings, 90, null);
+        var done = Ask(new { type = "cl.recycle", paths = new[] { picked } }, "cl.done");
+        Assert.Equal(0, done.GetProperty("moved").GetInt32());
+        Assert.True(File.Exists(mine));
+    }
+
+    // ---------- test report ----------
+
+    [Fact]
+    public void Copy_uses_exactly_the_report_that_was_shown()
+    {
+        Assert.False(Ask(new { type = "rp.copy", text = "from the page" }, "rp.copied").GetProperty("ok").GetBoolean());
+        Assert.Empty(_copied);                                                                          // nothing was shown yet
+        var shown = Text(Ask(new { type = "rp.load" }, "rp.show"), "text");
+        Assert.True(Ask(new { type = "rp.copy", text = "from the page" }, "rp.copied").GetProperty("ok").GetBoolean());
+        Assert.Equal([shown!], _copied);
+        Assert.Contains(typeof(Bridge).Assembly.GetName().Version!.ToString(3), shown);
+    }
+
+    // ---------- the numbers ----------
+
+    [Fact]
+    public void A_failed_memory_reading_reaches_the_page_as_not_available()
+    {
+        JsonElement Page(long? used, long? total) => JsonSerializer.SerializeToElement(
+            View.From(new Snapshot(5, used, total, 1, null, [new AppUsage("App", 5, 1L << 30, 0, 0, 1)], DateTime.Now)), View.Json);
+        var failed = Page(null, null);
+        Assert.Equal(JsonValueKind.Null, failed.GetProperty("mem").ValueKind); Assert.Equal("Not available", Text(failed, "memText"));
+        Assert.Equal(50, Page(8L << 30, 16L << 30).GetProperty("mem").GetDouble());
+    }
+
+    // ---------- both sides know every message ----------
+
+    static string Source(string file, [CallerFilePath] string here = "") => File.ReadAllText(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", "src", "PitStop.App", file));
+    static SortedSet<string> All(string text, string pattern) => [.. Regex.Matches(text, pattern).Select(m => m.Groups[1].Value)];
+
+    [Fact]
+    public void Every_message_has_someone_who_handles_it()
+    {
+        string bridge = Source("Bridge.cs"), form = Source("MainForm.cs"), view = Source("View.cs"), app = Source(@"wwwroot\app.js"), screens = Source(@"wwwroot\screens.js");
+        form = Regex.Replace(form, @"#if DEBUG.*?#endif", "", RegexOptions.Singleline);                 // the developer-only test driver
+
+        var pageAsks = All(screens, @"\bhost\(""([\w.]+)""").Union(All(app, @"postMessage\(\{ type: ""([\w.]+)""")).Order();
+        Assert.Equal(All(bridge, @"case ""(\w+\.\w+)"":"), pageAsks);
+
+        var pitStopSays = All(bridge, @"\bSend\(""([\w.]+)""").Union(All(form + view, @"\btype = ""([\w.]+)""")).Order();
+        var pageHears = All(screens, @"(?m)^      case ""([\w.]+)"":");                                    // deeper ones are about which request failed
+        Assert.All(pitStopSays, t => Assert.True(pageHears.Contains(t) || app.Contains($"m.type === \"{t}\""), "the page doesn't know " + t));
+    }
+}

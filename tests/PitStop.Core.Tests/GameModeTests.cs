@@ -9,11 +9,20 @@ public class GameModeTests : IDisposable
 {
     readonly string _dir = Path.Combine(Path.GetTempPath(), "PitStopTest-" + Guid.NewGuid().ToString("N")[..8]);
     static readonly string Dummy = Path.Combine(AppContext.BaseDirectory, "PitStopDummy.exe");
+    /// <summary>Game mode finds programs by name, so two test runs at the same time would close each other's dummy: one run at a time.</summary>
+    readonly Semaphore _turn = new(1, 1, @"Local\PitStop.Tests.Dummy");
+
+    public GameModeTests() => Assert.True(_turn.WaitOne(TimeSpan.FromMinutes(2)), "another test run is using the dummy app");
 
     public void Dispose()
     {
-        foreach (var p in Process.GetProcessesByName("PitStopDummy")) { try { p.Kill(); } catch { } p.Dispose(); }
+        foreach (var p in Process.GetProcessesByName("PitStopDummy"))
+        {
+            try { if (string.Equals(p.MainModule?.FileName, Dummy, StringComparison.OrdinalIgnoreCase)) { p.Kill(); p.WaitForExit(3000); } } catch { }   // only this run's own copies
+            p.Dispose();
+        }
         try { Directory.Delete(_dir, true); } catch { }
+        _turn.Release(); _turn.Dispose();
     }
 
     static Process StartDummy(string args)
@@ -68,11 +77,11 @@ public class GameModeTests : IDisposable
     public void Suggestions_never_include_windows_or_pitstop_and_nothing_is_closed_by_looking()
     {
         var gm = new GameMode(new History(Path.Combine(_dir, "h.json")));
-        var before = Process.GetProcesses().Length;
+        using var dummy = StartDummy("--hello");
         var list = gm.Suggest(new HashSet<string>(), new HashSet<string>());
         Assert.DoesNotContain(list, a => a.Key is "explorer" or "pitstop" or "dwm" or "msedgewebview2" or "svchost");
         Assert.All(list, a => Assert.False(a.Category == "Using a lot right now" && a.Ticked)); // unknown apps are never ticked for you
-        Assert.InRange(Process.GetProcesses().Length, before - 15, before + 15);
+        Assert.False(dummy.HasExited);
     }
 
     [Fact]

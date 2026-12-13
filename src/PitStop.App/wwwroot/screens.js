@@ -335,11 +335,12 @@ function renderApps() {
 let removing = null;
 async function uninstallApp(app) {
   if (removing) { toast(`Still busy with ${removing}…`); return; }
+  if (app.refusal) { await confirmBox(`PitStop can't uninstall ${app.name}`, `<p>${h(app.refusal)}</p><p>You can still look for it in Windows: Settings, then Apps.</p>`, "OK"); return; }
   const quiet = app.quiet;
   if (!await confirmBox(`Uninstall ${app.name}?`, `<p>${quiet
       ? `PitStop will remove <b>${h(app.name)}</b>${app.version && !app.name.includes(app.version) ? ` (version ${h(app.version)})` : ""} by itself, quietly: no clicking through its uninstaller.`
       : `<b>${h(app.name)}</b> can't be removed quietly, so PitStop will open its own uninstaller (${h(app.how || "its normal uninstaller")}). Follow its steps there.`}</p>
-    <p>If it was installed for everyone on this PC, Windows will ask for admin rights first.</p>
+    ${app.admin ? `<p>It was installed for everyone on this PC, so Windows will ask for admin rights first.</p>` : ""}
     <p><b class="hotword">This can't be undone.</b> To get it back you'd install it again. Your saves and settings usually stay, but some apps remove them too.</p>`, quiet ? "Uninstall" : "Open its uninstaller", true)) return;
   removing = app.name;
   showRemoving(app.name, quiet);
@@ -503,7 +504,10 @@ window.PitStopScreens = {
       case "ap.done":
         removing = null; if ($("rmBar")) $("rmBar").hidden = true; toast(m.note, !m.ok);
         if (m.removed) setTimeout(() => { cl.apps = null; host("ap.load"); if (sx.path) { sx.level = null; sxOpen(sx.path, true); } host("ov.drives"); }, 3000);  // uninstallers tidy up a moment after they finish
+        // it didn't start: its uninstaller may have changed, so show (and offer) it as it is now
+        else if (!m.ok) { host("ap.load"); if (sx.path && !sx.measuring) host("sx.open", { path: sx.path }); }
         break;
+      case "ap.gone": if (cl.apps) host("ap.load"); host("ov.drives"); break;   // an uninstaller that was left open has finished
       case "ov.drives": window.PitStopDrives?.(m.drives); sx.drives = m.drives; break;
       case "goto": show(m.view); break;
       case "sx.drives": sx.drives = m.drives; renderStorage(); break;

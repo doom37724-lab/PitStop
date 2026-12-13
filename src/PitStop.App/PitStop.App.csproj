@@ -20,6 +20,7 @@
     <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="PitStop.Core.Tests" />
     <ProjectReference Include="..\PitStop.Core\PitStop.Core.csproj" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
   </ItemGroup>

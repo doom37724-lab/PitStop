@@ -114,7 +114,16 @@ Exact colours and fonts (to be shown to the owner), code layout, the known-apps 
 
 ---
 
-# Version 0.3.2: installer and downloads
+# Version 0.3.2: safer and more honest
+
+## Removing apps, cleanup and admin rights
+- **History says what really happened.** An uninstall starts as "Uninstall X". It becomes "Removed X" only once the app is gone from Windows' own list. Until then it says "Uninstaller opened" or "Not finished". PitStop looks again each time History opens.
+- **Uninstall commands are read strictly.** Anything unclear (a script, a web address, two possible programs) is refused, and PitStop says why. An uninstaller that any program could have swapped is never started as admin by PitStop.
+- **Cleanup checks where a file really is** just before moving it, and again before putting it back. A folder that was swapped for a shortcut is left alone. One file with two names is not a duplicate.
+- **The admin step shares no files** with normal programs. See `admin-rights.md` for what is still open.
+- **Test report** (Settings): shown first, copied only when the owner presses Copy, never sent.
+
+## Installer and downloads
 - **Uninstalling PitStop keeps the undo history and settings** unless the owner says No. A silent uninstall always keeps them. Only the screen's cache (the `WebView2` folder) is always removed.
 - Versions up to 0.3.1 told the uninstaller to delete everything, and an update adds to that old list instead of replacing it. So the uninstaller moves the history to a folder next door (`PitStop.kept-<date>`) while it works, then puts it back. If it gets cut off halfway, the next install puts it back. If the history can't be moved, the uninstall stops.
 - Each installer comes with a checksum file. The build stops when a package has a known security problem.
