@@ -100,16 +100,23 @@ public static class SystemCleanup
         return (sum, denied);
     }
 
+    /// <summary><see cref="RunCleaner"/> with the answer in words.</summary>
+    public static (bool ok, string? error) Clean(IReadOnlyCollection<string> ids)
+    {
+        var r = RunCleaner(ids);
+        return r == AdminExit.Done ? (true, null) : (false, r == AdminExit.UnknownItem ? "Refused: unknown cleanup item." : AdminTask.Explain((int)r));
+    }
+
     /// <summary>
     /// ADMIN ONLY (run inside the admin helper). Ticks the chosen Disk Cleanup handlers under PitStop's own profile
     /// number, runs Windows' cleaner with it, then removes PitStop's ticks again. Only ids from <see cref="Items"/> are accepted.
     /// </summary>
-    public static (bool ok, string? error) Clean(IReadOnlyCollection<string> ids)
+    public static AdminExit RunCleaner(IReadOnlyCollection<string> ids)
     {
-        if (ids.Count == 0 || !ids.All(IsKnownId)) return (false, "Refused: unknown cleanup item.");
+        if (ids.Count == 0 || !ids.All(IsKnownId)) return AdminExit.UnknownItem;
         var handlers = Items.Where(i => ids.Contains(i.Id)).SelectMany(i => i.Handlers).ToHashSet(StringComparer.OrdinalIgnoreCase);
         using var root = Registry.LocalMachine.OpenSubKey(VolumeCaches, writable: true);
-        if (root is null) return (false, "Windows' cleaner isn't available on this PC.");
+        if (root is null) return AdminExit.CleanerMissing;
         try
         {
             foreach (var name in root.GetSubKeyNames())
@@ -120,7 +127,7 @@ public static class SystemCleanup
                 else k.DeleteValue(Flag, throwOnMissingValue: false);
             }
             using var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cleanmgr.exe"), "/sagerun:731") { UseShellExecute = false });
-            if (p is null) return (false, "Couldn't start Windows' cleaner.");
+            if (p is null) return AdminExit.CleanerDidNotStart;
             bool finished = p.WaitForExit(TimeSpan.FromMinutes(45));
             // cleanmgr hands some work to child processes; give them a while to finish, but never wait forever
             // (another cleanmgr the owner opened would otherwise keep this helper, and PitStop's ticks, around for good)
@@ -133,10 +140,9 @@ public static class SystemCleanup
                 if (!any) break;
                 Thread.Sleep(1000);
             }
-            if (!finished) return (false, "Windows' cleaner didn't finish within 45 minutes, so PitStop stopped waiting. Some leftovers may already be gone.");
-            return (true, null);
+            return finished ? AdminExit.Done : AdminExit.CleanerTimedOut;
         }
-        catch (Exception ex) { return (false, "Windows' cleaner failed: " + ex.Message); }
+        catch { return AdminExit.CleanerFailed; }
         finally
         {
             foreach (var name in root.GetSubKeyNames())

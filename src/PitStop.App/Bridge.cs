@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
 using PitStop.Core;
 
@@ -26,6 +28,8 @@ sealed class Bridge
     volatile List<string> _lastSuggested = [];
     readonly StorageMap _storage = new();
     CancellationTokenSource? _storageCts, _scanCts;
+    /// <summary>The test report the page last showed. Copy uses exactly this, never text sent by the page.</summary>
+    volatile string? _shownReport;
 
     /// <summary>
     /// What the last Cleanup scan offered, with each file's size and change time then. Only these files can be sent to the
@@ -75,7 +79,11 @@ sealed class Bridge
         {
             try { Dispatch(type, m); }
             // "op" tells the page which request failed, so it can stop its spinner for that one
-            catch (Exception ex) { Send("error", new { text = "Something went wrong: " + ex.Message, op = type }); }
+            catch (Exception ex)
+            {
+                ErrorLog.Shared.Add("the page's request " + type, ex);
+                Send("error", new { text = "Something went wrong: " + ex.Message, op = type });
+            }
         });
     }
 
@@ -97,6 +105,7 @@ sealed class Bridge
         Interlocked.Exchange(ref _scanCts, null)?.Cancel();
         _storage.Forget();
         _lastScan = null;
+        _shownReport = null;
     }
 
     static bool Bool(JsonElement m, string name, bool def = false) =>
@@ -257,13 +266,13 @@ sealed class Bridge
                 break;
             case "sy.clean":
             {
-                var ids = Strings(m, "ids").Where(SystemCleanup.IsKnownId).ToList();
+                var ids = Strings(m, "ids").Where(SystemCleanup.IsKnownId).Distinct().ToList();
                 if (ids.Count == 0) { Send("sy.done", new { ok = false, note = "Nothing was ticked.", items = SystemView() }); break; }
                 OneAtATime(_systemGate, () =>
                 {
                     long freeBefore = FreeSpace();
                     var change = _system.Begin(ids);
-                    var (ok, error) = RunAdmin("--admin-clean", JsonSerializer.Serialize(ids), TimeSpan.FromMinutes(60),
+                    var (ok, error) = RunAdmin(AdminTask.ForLeftovers(ids), TimeSpan.FromMinutes(60),
                         "You said no to admin rights, so nothing was removed.");
                     long freed = Math.Max(0, FreeSpace() - freeBefore);
                     change = _system.Finish(change, ok, error, freed);
@@ -376,6 +385,28 @@ sealed class Bridge
                 break;
             }
 
+            // ---------- test report (shown first, copied only when the owner asks, never sent) ----------
+            case "rp.load":
+            {
+                string web;
+                try { web = CoreWebView2Environment.GetAvailableBrowserVersionString() ?? "not found"; } catch { web = "not found"; }
+                var text = TestReport.ForThisPc(typeof(Bridge).Assembly.GetName().Version?.ToString(3) ?? "unknown", web, AppContext.BaseDirectory, ErrorLog.Shared);
+                _shownReport = text;
+                Send("rp.show", new { text });
+                break;
+            }
+            case "rp.copy":
+            {
+                // the clipboard only works from the window's own thread, and another program can be holding it for a moment: try a few times
+                bool ok = _shownReport is { } report && _onUi(() =>
+                {
+                    try { Clipboard.SetDataObject(report, copy: true, retryTimes: 5, retryDelay: 100); return "ok"; }
+                    catch (ExternalException ex) { ErrorLog.Shared.Add("copying the test report", ex); return null; }
+                }) == "ok";
+                Send("rp.copied", new { ok });
+                break;
+            }
+
             // ---------- settings ----------
             case "se.load":
                 Send("se.state", SettingsView());
@@ -438,28 +469,24 @@ sealed class Bridge
     // ---------- admin helper ----------
 
     static (bool ok, string? error) RunAsAdmin(List<RegWrite> writes) =>
-        RunAdmin("--admin-write", JsonSerializer.Serialize(writes), TimeSpan.FromMinutes(1),
+        RunAdmin(AdminTask.ForStartup(writes), TimeSpan.FromMinutes(1),
             "You said no to admin rights, so apps for everyone on this PC were left as they were.");
 
     /// <summary>
-    /// Runs PitStop once more with admin rights (Windows asks the owner first) for one fixed kind of job:
-    /// flipping all-users startup switches, or running Windows' own cleaner on the Windows leftovers that were ticked.
+    /// Runs PitStop once more with admin rights (Windows asks the owner first) for one of its two fixed jobs. The whole job is
+    /// on the command line and the answer is the exit code, so no file is ever shared with the copy that has admin rights.
     /// </summary>
-    static (bool ok, string? error) RunAdmin(string flag, string taskJson, TimeSpan timeout, string saidNo)
+    static (bool ok, string? error) RunAdmin((AdminExit result, string? code) job, TimeSpan timeout, string saidNo)
     {
-        var file = Path.Combine(AppSettings.Folder, $"admin-task-{Guid.NewGuid():N}.json");
+        if (job.code is null) return (false, AdminTask.Explain((int)job.result)); // refused before Windows even asks
         try
         {
-            Directory.CreateDirectory(AppSettings.Folder);
-            File.WriteAllText(file, taskJson);
-            using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"{flag} \"{file}\"") { UseShellExecute = true, Verb = "runas" });
+            using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"{AdminTask.Flag} {job.code}") { UseShellExecute = true, Verb = "runas" });
             if (p is null || !p.WaitForExit(timeout)) return (false, "The admin step didn't finish in time.");
-            var result = file + ".result";
-            return File.Exists(result) && File.ReadAllText(result) == "ok" ? (true, null) : (false, File.Exists(result) ? File.ReadAllText(result) : "The admin step didn't report back.");
+            return p.ExitCode == (int)AdminExit.Done ? (true, null) : (false, AdminTask.Explain(p.ExitCode));
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { return (false, saidNo); }
-        catch (Exception ex) { return (false, "The admin step failed: " + ex.Message); }
-        finally { try { File.Delete(file); File.Delete(file + ".result"); } catch { } }
+        catch (Exception ex) { ErrorLog.Shared.Add("the admin step", ex); return (false, "The admin step failed: " + ex.Message); }
     }
 
     // ---------- shared helpers for the bigger cleanup ----------

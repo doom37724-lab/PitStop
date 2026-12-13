@@ -23,9 +23,15 @@ public sealed record AppSettings
 
     public HogLimits ToLimits() => new(CpuLimit, MemoryLimit, Minutes, CooldownMinutes);
 
-    /// <summary>%LOCALAPPDATA%\PitStop, or PITSTOP_DATA_DIR (used by PitStop's own tests so they never touch the real history).</summary>
-    public static string Folder => Environment.GetEnvironmentVariable("PITSTOP_DATA_DIR") is { Length: > 0 } d ? d
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PitStop");
+    /// <summary>
+    /// %LOCALAPPDATA%\PitStop. Developer builds can use another folder (PITSTOP_DATA_DIR), so tests never touch the real
+    /// history; the version friends install ignores it, so nothing can quietly point PitStop at another history or settings.
+    /// </summary>
+    public static string Folder =>
+#if DEBUG
+        Environment.GetEnvironmentVariable("PITSTOP_DATA_DIR") is { Length: > 0 } d ? d :
+#endif
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PitStop");
     static string FilePath => Path.Combine(Folder, "settings.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
