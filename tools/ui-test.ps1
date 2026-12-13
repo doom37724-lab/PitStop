@@ -4,6 +4,7 @@
 #  - a made-up app "PitStop Test App" (installed into the test folder, then removed with one-click Uninstall),
 #  - three made-up "old" files in %TEMP%\PitStopUITest (recycled, then restored).
 # Uses its own data folder, so your real PitStop history and settings are not touched.
+# It opens a window, and it refuses to start while your own PitStop is running (close that one first).
 # Run: powershell -ExecutionPolicy Bypass -File tools\ui-test.ps1
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
@@ -14,8 +15,14 @@ $shots = Join-Path $repo "docs\screenshots\ui"
 $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $approved = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
-Get-Process PitStop -ErrorAction SilentlyContinue | Stop-Process
-Get-Process PitStopDummy -ErrorAction SilentlyContinue | Stop-Process
+. (Join-Path $PSScriptRoot "common.ps1")
+$builds = Join-Path $repo "src\PitStop.App\bin"; $dummies = Join-Path $repo "tests\PitStopDummy\bin"
+# only copies started from this repo's build folder are ours to stop; any other one is somebody's real PitStop
+$others = @(Get-Process PitStop -ErrorAction SilentlyContinue | Where-Object { -not (Test-InFolder $_.Path $builds) })
+if ($others.Count) { "Stopped, nothing was changed: your own PitStop is running. Right-click its icon by the clock, choose Quit PitStop, then run this again."; exit 1 }
+function Stop-Ours($name, $folder) { Get-Process $name -ErrorAction SilentlyContinue | Where-Object { Test-InFolder $_.Path $folder } | Stop-Process }
+Stop-Ours PitStop $builds
+Stop-Ours PitStopDummy $dummies
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 if (Test-Path $shots) { Remove-Item $shots -Recurse -Force }
 New-Item -ItemType Directory -Force "$work\data", "$work\old", $shots | Out-Null
@@ -52,7 +59,7 @@ $sw = (Get-ItemProperty $approved -ErrorAction SilentlyContinue)."PitStopTest-UI
 "Dummy app reopened by Back to normal: " + [bool](Get-Process PitStopDummy -ErrorAction SilentlyContinue)
 
 # tidy up everything the test made
-Get-Process PitStopDummy -ErrorAction SilentlyContinue | Stop-Process
+Stop-Ours PitStopDummy $dummies
 Remove-ItemProperty -Path $run -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path $approved -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
 if (Test-Path $testKey) { $u = (Get-ItemProperty $testKey).UninstallString.Trim('"'); Start-Process $u -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES" -Wait }

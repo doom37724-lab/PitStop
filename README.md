@@ -2,7 +2,7 @@
 
 <h1 align="center">PitStop</h1>
 <p align="center"><b>Quick pit stop for your PC.</b> An honest PC optimizer for Windows 10 and 11.<br>
-It looks first, changes nothing until you pick it, and every change can be undone.</p>
+It looks first, changes nothing until you pick it, and every change can be undone, with two exceptions: removed apps and Windows leftovers.</p>
 
 <p align="center"><a href="../../releases/latest"><b>⬇ Download the installer</b></a></p>
 
@@ -12,8 +12,8 @@ It looks first, changes nothing until you pick it, and every change can be undon
 Most "PC booster" apps hide what they change, show scary made-up numbers, and can't put things back. PitStop does the opposite:
 
 - **Look first.** Every screen only reads your PC until you tick something and confirm a box that lists exactly what will happen.
-- **Undo everything.** Every change is written to a History list *before* it's made, and one click puts it back.
-- **Recycle Bin only** for your files: nothing of yours is ever deleted for good. The only permanent removals are Windows' own leftovers, which you tick one by one past a red "can't be undone" warning.
+- **Undo.** Every change is written to a History list *before* it's made, and one click puts it back. **Two things can't be undone, and PitStop says so before you confirm:** removing an app (you'd have to install it again) and removing Windows leftovers. Cleaned-up files can be put back as long as they're still in the Recycle Bin.
+- **Recycle Bin only** for your files: nothing of yours is ever deleted for good. The only permanent removals are Windows' own leftovers, which you tick one by one past a red "can't be undone" warning. (An app's own uninstaller also deletes that app's files for good.)
 - **No registry "cleaners", no switching off Windows security or updates, no virus scans, no fake numbers.** If PitStop can't tell something, it says so.
 - **Nothing is sent online.**
 - **Light:** about 3% of one CPU core with the window open, and about 25 MB of memory while it waits by the clock.
@@ -28,7 +28,7 @@ Most "PC booster" apps hide what they change, show scary made-up numbers, and ca
 | **Storage** | Like File Explorer, but with folder sizes: every drive, folders biggest first in GB and %, click to go inside. Folders that belong to an installed app get an **Uninstall** button. |
 | **One-click uninstall** | One click and one confirm. PitStop removes the app quietly when it can (Windows Installer, Inno Setup, NSIS, Squirrel, or the app's own quiet mode), or opens its own uninstaller when it can't (for example Steam games, where Steam asks). Runtimes other apps need, like Visual C++ and .NET, are never offered. |
 | **Weekly check** | Once a week, when your PC is idle and no game is full-screen, a note tells you if 2 GB or more could be freed. It never removes anything by itself. |
-| **History** | Every change, with **Undo** and **Undo everything**. |
+| **History** | Every change, with **Undo** and **Undo everything**. Removed apps and Windows leftovers are listed too, but can't be put back. |
 | **By the clock** | Warns you when one app hogs your CPU or memory for a few minutes. |
 
 ![Hog warning](docs/screenshots/04-hog-warning.png)
@@ -38,15 +38,34 @@ Most "PC booster" apps hide what they change, show scary made-up numbers, and ca
 2. Windows may say **"Windows protected your PC"**. That happens for any app without a paid code-signing certificate: click **More info → Run anyway**.
 3. Pick **Install for me only** (no admin password needed).
 
+**Updating?** Just run the new installer. Don't uninstall the old version first: version 0.3.1 and older delete your undo history when you uninstall them.
+
+**Uninstalling?** PitStop asks if you want to keep your undo history and settings. Keeping them is the normal choice, so you can still undo things if you install PitStop again.
+
+### Check the download (optional, 1 minute)
+This shows that the file arrived complete and undamaged.
+1. On the [Releases](../../releases/latest) page, next to the installer, open `PitStop-Setup-x.y.z.exe.sha256.txt`. The long code in it is the checksum.
+2. Open the folder with your download, right-click an empty spot and choose **Open in Terminal**. On Windows 10, hold **Shift** while you right-click and choose **Open PowerShell window here**.
+3. Type this, with the real version number, and press Enter:
+   ```powershell
+   Get-FileHash .\PitStop-Setup-x.y.z.exe
+   ```
+4. Compare the code under **Hash** with the one in the file. Capital or small letters don't matter.
+
+**Different?** Don't open the installer. Delete it and download it again. If it's still different, don't install it, and [tell us](../../issues).
+
+**What this doesn't do:** the checksum is on the same page as the installer. It proves the download isn't damaged, but if someone broke into the GitHub account, they could change both. PitStop has no paid signing certificate that would protect against that.
+
 PitStop uses Microsoft Edge WebView2, which is already part of Windows 11 and almost every Windows 10 PC.
 
 ## Building it yourself
 Needs the .NET 10 SDK and Inno Setup 6.
 ```powershell
 dotnet test tests\PitStop.Core.Tests
-powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1   # makes dist\PitStop-Setup-*.exe
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1   # makes dist\PitStop-Setup-*.exe and its checksum
 ```
-`tools\ui-test.ps1` clicks through every screen in the developer build, using only a dummy app, a made-up startup entry and made-up files.
+`tools\ui-test.ps1` clicks through every screen in the developer build, using only a dummy app, a made-up startup entry and made-up files. Close your own PitStop first.
+`tests\installer\run.ps1` tests installing, updating and uninstalling with a throwaway copy that never touches the real PitStop.
 
 Made with C# (.NET 10), WinForms + WebView2, and Inno Setup. The logo was modelled with [Sculta](https://www.npmjs.com/package/sculta-3d).
 
