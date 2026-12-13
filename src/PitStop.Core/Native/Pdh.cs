@@ -18,26 +18,34 @@ public sealed class Pdh : IDisposable
 
     const uint PDH_FMT_DOUBLE = 0x200, PDH_FMT_NOCAP100 = 0x8000, PDH_MORE_DATA = 0x800007D2;
 
-    readonly nint _query, _gpu, _disk;
-    readonly bool _hasGpu, _hasDisk;
+    readonly nint _query, _gpu, _disk, _vram;
+    readonly bool _hasGpu, _hasDisk, _hasVram;
     int _collections;
+    long _lastAt;
 
     public Pdh()
     {
         if (PdhOpenQueryW(null, 0, out _query) != 0) return;
         _hasGpu = PdhAddEnglishCounterW(_query, @"\GPU Engine(*)\Utilization Percentage", 0, out _gpu) == 0;
         _hasDisk = PdhAddEnglishCounterW(_query, @"\PhysicalDisk(*)\% Idle Time", 0, out _disk) == 0;
+        // each graphics card's own memory in use, in bytes (for the after-game report); read with the other graphics card numbers
+        _hasVram = PdhAddEnglishCounterW(_query, @"\GPU Adapter Memory(*)\Dedicated Usage", 0, out _vram) == 0;
     }
 
-    public sealed record Reading(double? GpuTotal, IReadOnlyDictionary<int, double> GpuByPid, double? DiskActive);
+    /// <param name="VramUsed">Bytes of each graphics card's own memory in use, by the card's id (LUID); null when not read.</param>
+    public sealed record Reading(double? GpuTotal, IReadOnlyDictionary<int, double> GpuByPid, double? DiskActive,
+        IReadOnlyDictionary<(uint high, uint low), double>? VramUsed = null);
     public static readonly Reading Skipped = new(null, new Dictionary<int, double>(), null);
 
     public Reading Collect()
     {
         var empty = new Dictionary<int, double>();
         if (_query == 0 || PdhCollectQueryData(_query) != 0) return new(null, empty, null);
-        // Rate counters need two collections before they mean anything.
-        if (++_collections < 2) return new(null, empty, null);
+        // Rate counters need two collections before they mean anything. After a long pause (the window was closed and no game was
+        // in front) the counters would average over the whole pause, so that collection is only a new starting point too.
+        long at = Environment.TickCount64, since = at - _lastAt;
+        _lastAt = at;
+        if (++_collections < 2 || since > 15_000) return new(null, empty, null);
 
         double? gpuTotal = null; IReadOnlyDictionary<int, double> byPid = empty;
         if (_hasGpu && Read(_gpu) is { } gpuItems) (gpuTotal, byPid) = GpuFromInstances(gpuItems);
@@ -48,7 +56,31 @@ public sealed class Pdh : IDisposable
             var disks = diskItems.Where(i => i.name != "_Total").ToList();
             if (disks.Count > 0) disk = disks.Max(i => Math.Clamp(100 - i.value, 0, 100)); // busiest disk, like Task Manager
         }
-        return new(gpuTotal, byPid, disk);
+        IReadOnlyDictionary<(uint, uint), double>? vram = _hasVram && Read(_vram) is { } vramItems ? VramFromInstances(vramItems) : null;
+        return new(gpuTotal, byPid, disk, vram);
+    }
+
+    /// <summary>Instance names look like "luid_0x00000000_0x0000D1F2_phys_0". Bytes in use per card (all its parts added up).</summary>
+    public static Dictionary<(uint high, uint low), double> VramFromInstances(IEnumerable<(string name, double value)> items)
+    {
+        var result = new Dictionary<(uint, uint), double>();
+        foreach (var (name, value) in items)
+        {
+            if (LuidOf(name) is not { } luid || double.IsNaN(value) || value < 0) continue;
+            result[luid] = result.GetValueOrDefault(luid) + value;
+        }
+        return result;
+    }
+
+    /// <summary>The card's id from a counter instance name, or null if it isn't in the usual shape.</summary>
+    public static (uint high, uint low)? LuidOf(string name)
+    {
+        int at = name.IndexOf("luid_0x", StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        var parts = name[(at + 5)..].Split('_');
+        if (parts.Length < 2 || !parts[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase) || !parts[1].StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return null;
+        return uint.TryParse(parts[0].AsSpan(2), System.Globalization.NumberStyles.HexNumber, null, out var hi)
+            && uint.TryParse(parts[1].AsSpan(2), System.Globalization.NumberStyles.HexNumber, null, out var lo) ? (hi, lo) : null;
     }
 
     /// <summary>

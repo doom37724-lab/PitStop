@@ -222,6 +222,61 @@ public sealed class CheckupReader : ICheckupReader
         return list;
     }
 
+    // ---------- Windows' storage list (health for SSDs that don't answer the direct question) ----------
+
+    /// <summary>
+    /// Reads HealthStatus and MediaType from MSFT_PhysicalDisk in root\Microsoft\Windows\Storage, only for the given disk numbers.
+    /// Uses Windows' own scripting interface (WbemScripting.SWbemLocator) through late binding, so no extra package is needed.
+    /// Runs on the checkup's own background thread, which has a time limit, because the list can be slow or missing.
+    /// </summary>
+    public IReadOnlyList<StorageListDisk>? StorageList(IReadOnlyList<int> diskNumbers)
+    {
+        if (diskNumbers.Count == 0) return [];
+        var type = Type.GetTypeFromProgID("WbemScripting.SWbemLocator", false);
+        if (type is null) return null;
+        var held = new List<object>();
+        T Keep<T>(T o) { if (o is not null && Marshal.IsComObject(o)) held.Add(o); return o; }
+        static object? Call(object target, string name, params object?[] args) =>
+            target.GetType().InvokeMember(name, System.Reflection.BindingFlags.InvokeMethod, null, target, args);
+        static object? Get(object target, string name) =>
+            target.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, target, null);
+        try
+        {
+            var locator = Keep(Activator.CreateInstance(type))!;
+            var service = Keep(Call(locator, "ConnectServer", ".", @"root\Microsoft\Windows\Storage"));
+            if (service is null) return null;
+            // numbers only, so the query can't be bent by anything Windows reports
+            var where = string.Join(" OR ", diskNumbers.Distinct().Select(n => $"DeviceId = '{n.ToString(System.Globalization.CultureInfo.InvariantCulture)}'"));
+            // flags 0: a plain query that waits here, on the time-limited thread (0x10 would return at once, 0x20 would allow only one pass, so Count wouldn't work)
+            var rows = Keep(Call(service, "ExecQuery", $"SELECT DeviceId, HealthStatus, MediaType FROM MSFT_PhysicalDisk WHERE {where}", "WQL", 0));
+            if (rows is null) return null;
+            int count = Convert.ToInt32(Get(rows, "Count"), System.Globalization.CultureInfo.InvariantCulture);
+            var list = new List<StorageListDisk>();
+            for (int i = 0; i < count && i < 64; i++)
+            {
+                var row = Keep(Call(rows, "ItemIndex", i));
+                if (row is null) continue;
+                var props = Keep(Get(row, "Properties_"))!;
+                object? Value(string name)
+                {
+                    try { var p = Keep(Call(props, "Item", name, 0)); return p is null ? null : Get(p, "Value"); }
+                    catch (Exception e) when (e is COMException or System.Reflection.TargetInvocationException) { return null; }
+                }
+                static int? Int(object? v) { try { return v is null || v is DBNull ? null : Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture); } catch (Exception e) when (e is FormatException or InvalidCastException or OverflowException) { return null; } }
+                list.Add(new(Value("DeviceId") as string, Int(Value("HealthStatus")), Int(Value("MediaType"))));
+            }
+            return list;
+        }
+        catch (Exception e) when (e is COMException or System.Reflection.TargetInvocationException or InvalidCastException or FormatException or OverflowException)
+        {
+            return null;   // no storage list on this PC, or no permission: the health check says it couldn't tell
+        }
+        finally
+        {
+            for (int i = held.Count - 1; i >= 0; i--) { try { Marshal.FinalReleaseComObject(held[i]); } catch (ArgumentException) { } }
+        }
+    }
+
     // ---------- power ----------
 
     [StructLayout(LayoutKind.Sequential)]

@@ -24,6 +24,8 @@
   const scan = items => ({ type: "cl.list", items, folders: [], days: 90 });
   const change = (n, more = {}) => ({ id: "c" + n, when: "Sun 13 Dec, 8:00 PM", kind: "x", title: n, lines: [n], state: "Done", note: n, canUndo: true, undoneAt: null, ...more });
   const settings = n => ({ type: "se.state", warningsOn: true, cpuLimit: 70, memoryLimit: 40, minutes: 3, weeklyCheckOn: true, startWithWindows: true, lastWeeklyCheck: n, dataFolder: n, version: n });
+  const report = (n, more = {}) => ({ id: "r1", game: n, minutes: 42, answer: "processor", headline: `${n} was probably held back by the processor.`, explain: n,
+    numbers: [`Processor: 95% on average`, n], unsure: [n], when: "Sun 13 Dec, 8:00 PM", ...more });
   const drive = n => ({ name: "C:", label: n, total: 100 * GB, free: 40 * GB, totalText: "100 GB", freeText: "40 GB" });
 
   say(snapshot("Chrome"));
@@ -142,6 +144,9 @@
     id("mYes").click(); await tickNow(); same(last("gm.start").keys, [n], `Game mode, ${kind}: the exact app is sent`);
     say({ type: "gm.done", outcomes: [{ name: n, closed: false, result: n }], active: change(n) });
     check(`Game mode on, ${kind}`, n);
+    say({ type: "gr.list", on: true, reports: [report(n)] }); check(`After-game reports, ${kind}`, n);
+    document.querySelector(".gr-open").click(); check(`After-game report, ${kind}`, n);
+    id("grDelete").click(); check(`After-game report delete confirm, ${kind}`, n); id("mNo").click();
 
     open("startup"); say({ type: "st.list", items: [{ id: n, name: n, what: n, why: n, verdict: n, publisher: n, command: n, enabled: true, allUsers: true }] });
     flip(document.querySelector(".st-sw"), false); check(`Startup, ${kind}`, n);
@@ -370,6 +375,71 @@
     ok(!id("ckAgain").disabled && /couldn't run the checkup/.test(id("ckBody").textContent), "after an error the screen says so and Check again works");
     say({ type: "ck.list", when: "x", items: "nonsense" });
     ok(/couldn't run the checkup/.test(id("ckBody").textContent), "a broken answer doesn't break the page");
+  });
+  // ---------- 8. after-game reports ----------
+  await test("after-game reports", async () => {
+    open("overview");
+    const lists = () => sent.filter(m => m.type === "gr.list").length, before = lists();
+    open("game"); same(lists(), before + 1, "opening Game mode asks for the reports");
+    const gmBefore = id("gmBody").innerHTML;
+    say({ type: "gr.list", on: true, reports: [] });
+    same(id("gmBody").innerHTML, gmBefore, "the reports list arriving first leaves Game mode's own part alone");
+    say({ type: "gm.state", active: null, force: false, apps: [] });
+    ok(/10 minutes or more/.test(id("grCard").textContent) && !id("grAll"), "with no reports it says when one comes, and there's nothing to delete");
+    say({ type: "gr.list", on: false, reports: [] });
+    ok(/off/.test(id("grCard").textContent) && /Settings/.test(id("grCard").textContent), "when it's off it says so and where to turn it on");
+    const two = [report("Game A"), report("Game B", { id: "r2", answer: "nothing", headline: "Nothing stood out.", unsure: [] })];
+    say({ type: "gr.list", on: true, reports: two });
+    same(all("#grCard .gr-open").length, 2, "every report is listed");
+    same(all("#grCard").length, 1, "the list is shown once");
+    say({ type: "gm.state", active: null, force: false, apps: [{ key: "k", name: "Chat app", category: "x", note: "", why: "big", cantReason: null, canClose: true, ticked: false }] });
+    same(all("#grCard").length, 1, "the list stays after Game mode's own answer");
+    all("#grCard .gr-open")[1].click();
+    ok(!id("gameReport").hidden && id("grTitle").textContent === "Game B" && id("grUnsureBox").hidden, "Open shows that report, and hides the unsure part when there's nothing in it");
+    ok(/Processor: 95%/.test(id("grNumbers").textContent), "the numbers are shown");
+    id("grClose").click(); ok(id("gameReport").hidden, "Close closes it");
+    all("#grCard .gr-open")[0].click(); id("grDelete").click();
+    ok(!id("modal").hidden, "Delete asks first");
+    id("mNo").click(); await tickNow(); ok(!sent.some(m => m.type === "gr.delete"), "saying no deletes nothing");
+    all("#grCard .gr-open")[0].click(); id("grDelete").click(); id("mYes").click(); await tickNow();
+    same(last("gr.delete"), { type: "gr.delete", id: "r1" }, "saying yes deletes just that report");
+    id("grAll").click(); id("mYes").click(); await tickNow();
+    same(last("gr.delete"), { type: "gr.delete", all: true }, "Delete all deletes them all after asking");
+    // a report arriving while Game mode is busy closing apps leaves Game mode as it is
+    say({ type: "gm.state", active: null, force: false, apps: [{ key: "k", name: "Chat app", category: "x", note: "", why: "big", cantReason: null, canClose: true, ticked: true }] });
+    id("gmStart").click(); id("mYes").click(); await tickNow();
+    const busyText = id("gmBody").innerHTML;
+    say({ type: "gr.list", on: true, reports: two });
+    same(id("gmBody").innerHTML, busyText, "a new report doesn't redraw Game mode while it's busy");
+    say({ type: "gm.done", outcomes: [], active: null });
+    // the note clicked while another box is open: the report doesn't pop up later out of nowhere
+    open("overview");
+    say({ type: "goto", view: "game", report: "r2" });
+    confirmBox("Made-up box", "<p>x</p>", "OK");
+    say({ type: "gr.list", on: true, reports: two });
+    id("mNo").click(); await tickNow();
+    say({ type: "gr.list", on: true, reports: two });
+    ok(id("gameReport").hidden, "a report the note asked for opens only on the list right after it");
+    // from the note by the clock
+    open("overview");
+    say({ type: "goto", view: "game", report: "r2" });
+    ok(id("v-game").classList.contains("on"), "the note opens Game mode");
+    say({ type: "gr.list", on: true, reports: two });
+    ok(!id("gameReport").hidden && id("grTitle").textContent === "Game B", "and opens that report");
+    id("grClose").click();
+    say({ type: "gr.list", on: true, reports: two });
+    ok(id("gameReport").hidden, "it opens only once");
+    say({ type: "goto", view: "game", report: "gone" }); say({ type: "gr.list", on: true, reports: two });
+    ok(id("gameReport").hidden, "a report that's gone opens nothing");
+    say({ type: "gr.list", on: true, reports: "nonsense" });
+    ok(/10 minutes or more/.test(id("grCard").textContent), "a broken answer doesn't break the page");
+    say({ type: "gr.list", on: true, reports: [report("x", { numbers: "nope", unsure: null })] });
+    document.querySelector(".gr-open").click(); ok(!id("gameReport").hidden && id("grUnsureBox").hidden, "odd lists in a report don't break it");
+    id("grClose").click();
+    open("settings"); say({ ...settings("x"), afterGameOn: false });
+    ok(id("seGame") && !id("seGame").checked, "Settings shows the switch as it is");
+    flip(id("seGame"), true); await new Promise(r => setTimeout(r, 450));
+    same(last("se.save")?.afterGameOn, true, "the switch is saved");
   });
   await test("menu by keyboard", async () => {
     const nav = document.querySelector('.nav[data-view="history"]'); nav.focus();

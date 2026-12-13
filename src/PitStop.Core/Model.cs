@@ -21,6 +21,13 @@ public sealed record Snapshot(
     IReadOnlyList<AppUsage> Apps,
     DateTime TakenAt)
 {
+    /// <summary>The processes read for this tick (for the after-game report: which games are still running).</summary>
+    public IReadOnlyList<ProcSample>? Processes { get; init; }
+    /// <summary>The busiest thread of the process asked for (Sampler.ThreadsOf), in percent of one core. Null when not asked or not known.</summary>
+    public double? BusiestThread { get; init; }
+    /// <summary>The fullest graphics card's own memory, in percent. Only read with the graphics card numbers.</summary>
+    public double? VramPercent { get; init; }
+
     /// <summary>Share of the PC's memory in use, or null when the reading failed.</summary>
     public double? MemPercent => MemUsed is { } used && MemTotal is > 0 ? 100.0 * used / MemTotal.Value : null;
 }

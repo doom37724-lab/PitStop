@@ -10,7 +10,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // ---------- navigation ----------
 const loaded = {};
-const LOADERS = { checkup: () => ckRun(), storage: () => sxStart(), game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => { lf.id = null; host("hi.load"); }, settings: () => host("se.load") };
+const LOADERS = { checkup: () => ckRun(), storage: () => sxStart(), game: () => { host("gm.load"); host("gr.list"); }, startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => { lf.id = null; host("hi.load"); }, settings: () => host("se.load") };
 const RELOAD_EACH_TIME = new Set(["history", "game", "checkup"]);
 document.querySelectorAll(".nav[data-view]").forEach(a => {
   a.addEventListener("click", () => show(a.dataset.view));
@@ -65,8 +65,50 @@ const listHtml = (items, max = 12) => `<ul>${items.slice(0, max).map(x => `<li>$
   ? `<li><details><summary>…and ${items.length - max} more</summary><ul>${items.slice(max).map(x => `<li>${h(x)}</li>`).join("")}</ul></details></li>` : ""}</ul>`;
 
 // ================= GAME MODE =================
-let gm = { apps: [], active: null, force: false, outcomes: null };
+let gm = { apps: [], active: null, force: false, outcomes: null, reports: null, reportsOn: true, open: null };
 $("gmRefresh").onclick = () => { gm.outcomes = null; busy($("gmBody"), "Looking at what's running…"); host("gm.load"); };
+
+// the after-game reports have their own place under Game mode, so their list never redraws (or undoes) Game mode itself
+function renderReports() {
+  const body = $("grBody");
+  body.replaceChildren();
+  if (!gm.reports) return;
+  const card = document.createElement("div");
+  card.className = "card"; card.id = "grCard";
+  card.innerHTML = `<div class="card-h"><h2>After-game reports</h2>${gm.reports.length ? `<button class="btn ghost small" id="grAll">Delete all</button>` : ""}</div>` +
+    (gm.reports.length
+      ? `<ul class="rows grlist">${gm.reports.map(r => `<li class="row"><div></div><div><div class="nm">${h(r.game)}</div><div class="meta">${h(r.when)} · played ${num(r.minutes)} min</div><div class="meta">${h(r.headline)}</div></div>
+          <div class="side-r"><button class="btn ghost small gr-open" data-id="${attr(r.id)}">Open</button></div></li>`).join("")}</ul>`
+      : `<p class="empty">${gm.reportsOn ? "After you play a game for 10 minutes or more, PitStop notes here what probably held it back. Nothing yet." : "After-game reports are off. You can turn them on in Settings."}</p>`) +
+    `<p class="muted small" style="margin-top:8px">The last 10 are kept, only on this PC.${gm.reports.length && !gm.reportsOn ? " New ones are off in Settings." : ""}</p>`;
+  body.appendChild(card);
+  card.querySelectorAll(".gr-open").forEach(b => b.onclick = () => openGameReport(b.dataset.id));
+  if ($("grAll")) $("grAll").onclick = async () => {
+    if (!await confirmBox("Delete all after-game reports?", `<p>${h(plural(gm.reports.length, "report"))} will be deleted from this PC. This can't be undone, and it doesn't change anything else.</p>`, "Delete them", true)) return;
+    host("gr.delete", { all: true });
+  };
+}
+
+// one report, shown as plain text. Opened from the list or from the note by the clock.
+function openGameReport(id) {
+  const r = (gm.reports || []).find(x => x.id === id);
+  if (!r) { toast("That after-game report was deleted."); return; }
+  $("grTitle").textContent = plain(r.game);
+  $("grWhen").textContent = plain(`${r.when} · played ${num(r.minutes)} minutes`);
+  $("grHead").textContent = plain(r.headline);
+  $("grWhy").textContent = plain(r.explain);
+  const list = (ul, items) => { ul.replaceChildren(...(Array.isArray(items) ? items : []).map(t => { const li = document.createElement("li"); li.textContent = plain(t); return li; })); };
+  list($("grNumbers"), r.numbers);
+  list($("grUnsure"), r.unsure);
+  $("grUnsureBox").hidden = !(Array.isArray(r.unsure) && r.unsure.length);
+  const done = openBox("gameReport", "grClose", () => { $("grClose").onclick = $("grDelete").onclick = null; });
+  $("grClose").onclick = () => done(false);
+  $("grDelete").onclick = async () => {
+    done(false);
+    if (!await confirmBox("Delete this report?", `<p>The report for <b>${h(r.game)}</b> will be deleted from this PC. This can't be undone.</p>`, "Delete it", true)) return;
+    host("gr.delete", { id: r.id });
+  };
+}
 
 function renderGame() {
   const body = $("gmBody");
@@ -514,6 +556,7 @@ function renderSettings(s) {
   </div>
   <div class="card">
     <div class="setrow"><div><b>Weekly cleanup check</b><div class="meta">Once a week, when your PC is idle and no game is full-screen, PitStop looks for files to clean and tells you if 2 GB or more could be freed. It never removes anything by itself.${s.lastWeeklyCheck ? ` Last check: ${h(s.lastWeeklyCheck)}.` : ""}</div></div><input type="checkbox" class="switch" id="seWeekly" ${s.weeklyCheckOn ? "checked" : ""}></div>
+    <div class="setrow"><div><b>After-game report</b><div class="meta">When a game you played for 10 minutes or more closes, PitStop notes by the clock what probably held it back, like the processor or the graphics card. Never while you play, and never more than once per game. Reports stay on this PC.</div></div><input type="checkbox" class="switch" id="seGame" ${s.afterGameOn !== false ? "checked" : ""}></div>
     <div class="setrow"><div><b>Start PitStop with Windows</b><div class="meta">Starts quietly by the clock (about 25 MB of memory) so warnings work from the moment you sign in.</div></div><input type="checkbox" class="switch" id="seStart" ${s.startWithWindows ? "checked" : ""}></div>
   </div>
   <div class="card">
@@ -524,12 +567,13 @@ function renderSettings(s) {
   out();
   const save = (now = false) => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked })), now ? 0 : 400);
+    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked, afterGameOn: $("seGame").checked })), now ? 0 : 400);
   };
   ["seCpu", "seMem", "seMin"].forEach(id => $(id).oninput = () => { out(); save(); });
   $("seWarn").onchange = () => save(true);
   $("seStart").onchange = () => save(true);
   $("seWeekly").onchange = () => save(true);
+  $("seGame").onchange = () => save(true);
   $("seReport").onclick = () => { reportWait(true); host("rp.load"); };
 }
 
@@ -632,7 +676,15 @@ window.PitStopScreens = {
         break;
       }
       case "ov.drives": window.PitStopDrives?.(m.drives); sx.drives = m.drives; break;
-      case "goto": show(m.view); break;
+      case "goto": if (m.view === "game" && typeof m.report === "string") gm.open = m.report; show(m.view); break;
+      case "gr.list": {
+        gm.reports = Array.isArray(m.reports) ? m.reports : []; gm.reportsOn = m.on !== false;
+        renderReports();
+        // from the note by the clock: open that report on the first list after it, only on the Game mode screen with no other box open
+        const id = gm.open; gm.open = null;
+        if (id && !boxOpen && $("v-game").classList.contains("on")) openGameReport(id);
+        break;
+      }
       case "sx.drives": sx.drives = m.drives; renderStorage(); break;
       case "sx.progress": if (m.path === sx.path && sx.measuring) { sx.files = m.files; const b = $("sxBody").querySelector(".loading b"); if (b) b.textContent = m.files.toLocaleString(); } break;
       case "sx.level": {
@@ -661,6 +713,7 @@ window.PitStopScreens = {
           case "sy.clean": cl.sysBusy = false; renderCleanupAll(); break;
           case "ap.remove": removing = null; if ($("rmBar")) $("rmBar").hidden = true; break;
           case "gm.load": case "gm.start": case "gm.stop": gm.outcomes = null; renderGame(); break;
+          case "gr.list": case "gr.delete": gm.reports = gm.reports || []; renderReports(); break;
           case "st.load": case "st.set": st.queue = []; st.pending = {}; renderStartup(); break;
           case "hi.undo": case "hi.undoAll": host("hi.load"); break;
           case "lf.find": closeLeftovers(); break;

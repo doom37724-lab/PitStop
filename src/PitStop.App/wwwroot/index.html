@@ -87,6 +87,7 @@
     <header><div><h1>Game mode</h1><p class="sub">Close heavy background apps before you play. <b>Back to normal</b> reopens them.</p></div>
       <button class="btn ghost" id="gmRefresh">Look again</button></header>
     <div id="gmBody"><div class="loading"><span class="spin"></span>Looking at what's running…</div></div>
+    <div id="grBody"></div>
    </div>
 
    <div class="view" id="v-startup">
@@ -130,6 +131,19 @@
       <p id="rpInfo">This is the whole report. Your name and personal folders are taken out, but have a quick look before you share it. <b>Nothing is sent anywhere</b>: Copy only puts this text on your clipboard, and you choose where to paste it.</p>
       <textarea id="rpText" readonly spellcheck="false" aria-label="The report"></textarea>
       <div class="actions"><span class="what" id="rpSaid" role="status" aria-live="polite"></span><button class="btn" id="rpCopy">Copy</button><button class="btn ghost" id="rpClose">Close</button></div>
+    </div>
+  </div>
+  <div class="modal" id="gameReport" hidden>
+    <div class="box wide" role="dialog" aria-modal="true" aria-labelledby="grTitle" aria-describedby="grHead">
+      <h3 id="grTitle"></h3>
+      <p class="muted small" id="grWhen"></p>
+      <p class="grhead" id="grHead"></p>
+      <p class="muted" id="grWhy"></p>
+      <h4 class="grsub">The numbers</h4>
+      <ul id="grNumbers"></ul>
+      <div id="grUnsureBox"><h4 class="grsub">What PitStop isn't sure about</h4><ul id="grUnsure"></ul></div>
+      <p class="muted small">This report is only kept on this PC. PitStop doesn't look inside games or draw over them; it uses the same readings it takes anyway.</p>
+      <div class="actions"><button class="btn ghost" id="grDelete">Delete this report</button><button class="btn" id="grClose">Close</button></div>
     </div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

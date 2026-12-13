@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -60,6 +61,8 @@ sealed class Bridge
     // and these so the tests use made-up PCs and never open a real settings page
     internal ICheckupReader CheckupReader { get; init; } = new PitStop.Core.Native.CheckupReader();
     internal TimeSpan CheckupTimeLimit { get; init; } = Checkup.TimeLimit;
+    /// <summary>The after-game reports, kept next to the settings (the tests give a made-up folder).</summary>
+    internal GameReports GameReports { get; init; } = new(AppSettings.Folder);
     Func<IEnumerable<InstalledApp>?> CheckupApps => _apps.ListFromRegistryOnly;
     internal Action<string> OpenUri { get; init; } = uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
 
@@ -399,7 +402,7 @@ sealed class Bridge
                 if (!_checkGate.Wait(0)) break;   // already running: its answer is on the way
                 try
                 {
-                    // the reading runs at lower priority on threads of its own (see Checkup.Run); the app list is read from Windows' list only, so no drive is touched
+                    // the reading runs on threads of its own (see Checkup.Run); the app list is read from Windows' list only, so no drive is touched
                     var results = Checkup.Run(CheckupReader, CheckupApps, CheckupTimeLimit, ErrorLog.Shared.Add);
                     Send("ck.list", new { items = results.Select(CheckView), when = DateTime.Now.ToString("t") });
                 }
@@ -419,6 +422,20 @@ sealed class Bridge
                         Send("error", new { text = "Windows couldn't open that settings page. You can find it in the Settings app.", op = "ck.open" });
                     }
                 }
+                break;
+            }
+
+            // ---------- after-game reports (made by the clock; the page only lists and deletes them) ----------
+            case "gr.list":
+                Send("gr.list", GameReportsView());
+                break;
+            case "gr.delete":
+            {
+                // one report by its id, or all of them; nothing else can be named
+                string? id = m.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
+                if (Bool(m, "all")) GameReports.Delete(null);
+                else if (id is { Length: > 0 }) GameReports.Delete(id);
+                Send("gr.list", GameReportsView());
                 break;
             }
 
@@ -517,6 +534,7 @@ sealed class Bridge
                     Minutes = Num("minutes", s.Minutes, 1, 60),
                     DownloadsAgeDays = (int)Num("downloadsAgeDays", s.DownloadsAgeDays, 7, 3650),
                     WeeklyCheckOn = Bool(m, "weeklyCheckOn", s.WeeklyCheckOn),
+                    AfterGameReportOn = Bool(m, "afterGameOn", s.AfterGameReportOn),
                 });
                 // only touch Windows' startup list when the switch really changed (a slider move must not rewrite it)
                 if (m.TryGetProperty("startWithWindows", out var sw) && sw.ValueKind is JsonValueKind.True or JsonValueKind.False && sw.GetBoolean() != StartsWithWindows())
@@ -527,12 +545,27 @@ sealed class Bridge
         }
     }
 
+    /// <summary>A new after-game report was kept (from the reading loop): bring the list on the page up to date.</summary>
+    public void GameReportsChanged() => Send("gr.list", GameReportsView());
+
+    /// <summary>Newest first. Every text is plain text; the page shows it as such.</summary>
+    internal object GameReportsView() => new
+    {
+        on = _getSettings().AfterGameReportOn,
+        reports = GameReports.Load().Select(r => new
+        {
+            r.Id, r.Game, r.Minutes, r.Answer, r.Headline, r.Explain, r.Numbers, r.Unsure,
+            when = r.Started.ToString("ddd d MMM, h:mm tt", CultureInfo.InvariantCulture),
+        }),
+    };
+
     object SettingsView()
     {
         var s = _getSettings();
         return new
         {
             s.WarningsOn, s.CpuLimit, s.MemoryLimit, s.Minutes, s.DownloadsAgeDays, s.WeeklyCheckOn,
+            afterGameOn = s.AfterGameReportOn,
             lastWeeklyCheck = s.LastWeeklyCheck?.ToString("ddd d MMM"),
             startWithWindows = StartsWithWindows(),
             dataFolder = AppSettings.Folder,

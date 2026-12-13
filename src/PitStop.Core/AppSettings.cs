@@ -20,6 +20,8 @@ public sealed record AppSettings
     /// <summary>Weekly look for files to clean, by the clock, when the PC is idle. Never removes anything.</summary>
     public bool WeeklyCheckOn { get; init; } = true;
     public DateTime? LastWeeklyCheck { get; init; }
+    /// <summary>After a game closes, note by the clock what probably held it back. Kept only on this PC; never during a game.</summary>
+    public bool AfterGameReportOn { get; init; } = true;
 
     public HogLimits ToLimits() => new(CpuLimit, MemoryLimit, Minutes, CooldownMinutes);
 

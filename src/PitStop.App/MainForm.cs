@@ -34,6 +34,9 @@ public sealed class MainForm : Form
     readonly DateTime _startedAt = DateTime.Now;
     int _weeklyRunning;
     volatile string? _pendingView;   // a screen to open when the owner clicks the note by the clock
+    volatile string? _pendingReport; // with "game": the after-game report to open
+    readonly GameFollower _games = new(AppNames.PathOf);
+    readonly GameNotes _notes = new(); // after-game reports waiting for their note (loop thread only)
 
     public MainForm(bool startHidden)
     {
@@ -61,7 +64,7 @@ public sealed class MainForm : Form
         _tray = new NotifyIcon { Icon = Icon, Text = "PitStop: watching your PC", ContextMenuStrip = menu, Visible = true };
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowFromClock(); };
         _tray.BalloonTipClicked += (_, _) => ShowFromClock();
-        _tray.BalloonTipClosed += (_, _) => _pendingView = null;
+        _tray.BalloonTipClosed += (_, _) => { _pendingView = null; _pendingReport = null; };
 
         Resize += (_, _) =>
         {
@@ -121,7 +124,9 @@ public sealed class MainForm : Form
     {
         if (_pendingView is not { } view || !_pageReady) return;
         _pendingView = null;
-        PostNow(JsonSerializer.Serialize(new { type = "goto", view }));
+        var report = view == "game" ? _pendingReport : null;
+        _pendingReport = null;
+        PostNow(JsonSerializer.Serialize(new { type = "goto", view, report }, View.Json));
     }
 
     void HideToClock()
@@ -317,9 +322,13 @@ public sealed class MainForm : Form
                 List<HogWarning> warnings = [];
                 try
                 {
-                    var snap = _sampler.Sample(full: showing);
+                    // while a game is in front, also read the graphics card and the game's busiest part (see FollowGames)
+                    var game = _games.GameInFront;
+                    _sampler.ThreadsOf = game;
+                    _sampler.WantVram = game != default;
+                    var snap = _sampler.Sample(full: showing || game != default);
                     // UTC: a clock change (daylight saving, time sync) must not stretch or shorten the 3 minutes
-                    if (primed) { warnings = _hogs.Feed(snap, DateTime.UtcNow); MaybeWeeklyCheck(snap); }
+                    if (primed) { warnings = _hogs.Feed(snap, DateTime.UtcNow); MaybeWeeklyCheck(snap); FollowGames(snap); }
                     if (showing && _pageReady)
                         json = primed
                             ? JsonSerializer.Serialize(View.From(snap), View.Json)
@@ -346,6 +355,42 @@ public sealed class MainForm : Form
         catch (OperationCanceledException) { }
         catch (InvalidOperationException) { /* window already gone */ }
     }
+
+    // ---------- after-game report ----------
+
+    /// <summary>
+    /// Feeds the after-game report (loop thread). When a game closes, its report is kept on this PC, and a small note by the clock
+    /// says so: never while a game is in front or something is full-screen, and at most one note per game.
+    /// </summary>
+    void FollowGames(Snapshot snap)
+    {
+        try
+        {
+            _games.Enabled = _settings.AfterGameReportOn;
+            if (!_games.Enabled) { _notes.Clear(); return; }
+            var done = _games.Feed(snap, PitStop.Core.Native.ForegroundWindow.Read(), DateTime.UtcNow, _sampler.NameOf);
+            foreach (var r in done)
+            {
+                // each one is kept on its own, so one that can't be saved doesn't lose the others
+                try { _bridge.GameReports.Add(r); _notes.Add(r); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ErrorLog.Shared.Add("the after-game report: saving it", ex); }
+            }
+            if (done.Count > 0 && _showing) _bridge.GameReportsChanged();   // the Game mode screen shows it straight away
+            if (_notes.Take(_games.GameInFront != default, _games.GameInFront == default && FullScreenBusy()) is var (show, more))
+            {
+                BeginInvoke(() =>
+                {
+                    _pendingView = "game"; _pendingReport = show.Id;
+                    string title = Cut($"After-game report: {show.Game}", 63);
+                    string text = Cut(show.Headline + (more > 0 ? $" ({more} more on the Game mode screen.)" : "") + " Click to see the numbers.", 250);
+                    _tray.ShowBalloonTip(10000, title, text, ToolTipIcon.None);
+                });
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("the after-game report", ex); }   // never stop the readings over it
+    }
+
+    static string Cut(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "\u2026";
 
     // ---------- weekly look for files to clean ----------
 
@@ -386,7 +431,7 @@ public sealed class MainForm : Form
 
     void Warn(List<HogWarning> warnings)
     {
-        _pendingView = null;
+        _pendingView = null; _pendingReport = null;
         string title = warnings.Count == 1 ? $"{warnings[0].App} is hogging your PC" : $"{warnings.Count} apps are hogging your PC";
         string text = string.Join("\n", warnings.Select(w => w.Text)) + "\nClick to see what's using your PC.";
         _tray.ShowBalloonTip(10000, title, text, ToolTipIcon.None);

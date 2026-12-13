@@ -174,3 +174,51 @@ Exact colours and fonts (to be shown to the owner), code layout, the known-apps 
 - `Checkup.cs` judges and `Native\CheckupReader.cs` reads, so every answer can be tested with made-up PCs. The page sends only the name of a check to open its settings; PitStop looks it up in a fixed list of three `ms-settings:` pages and opens nothing else.
 - Each reading runs on a short-lived background thread of its own, set to below-normal priority, with an 8-second limit. If Windows still hasn't answered a reading from an earlier run, the next run doesn't ask again (so stuck threads can't pile up) and says so. While disks are read, Windows' "insert a disk" pop-ups are turned off for that thread. Disks are opened with no read or write access, so nothing on them is read or changed. No admin rights, no new packages, nothing installed, nothing sent.
 - Names from devices (screens, memory slots, disks) are cut to 64 letters; the page shows them as plain text like every other name.
+
+# Version 0.6: job 3, more drive health and the after-game report
+
+## Drive health from Windows' storage list (builder's calls, for the owner to check)
+- When an SSD doesn't answer the direct "may fail" question (some NVMe drives don't), PitStop also reads Windows' own storage list (`MSFT_PhysicalDisk` in `root\Microsoft\Windows\Storage`), which normal programs can read without admin rights. Its health value is 0 healthy, 1 warning, 2 unhealthy, 5 unknown. Healthy reads as "no problem reported", warning as "Worth a look" (with "Windows doesn't say why"), unhealthy as "may be failing". Unknown, or any other value, is "Can't tell".
+- **Hard disks are left as they are.** Microsoft's page for the storage list says nothing about whether reading it sends commands to the disks, so PitStop can't promise it never wakes a resting hard disk. Windows also doesn't always know when a hard disk has spun itself down. So: the list is read only after the disks were read, and only on a PC where every disk PitStop can see is an SSD, none is in a storage pool or RAID set (whose disks PitStop can't see one by one), no disk number is missing in between, and no disk was resting. On a PC with any hard disk, or a disk of unknown kind, it isn't read at all. Its answer is never used for a disk the list itself calls a hard disk, or for a resting disk.
+- A disk that didn't say what kind it is is never judged from the list.
+- When the disk's own answer and the list disagree, the worse of the two is shown, and the details say which one said what. Two answers in the list for one disk, or none: neither is used.
+- Reading the list has its own place in the 8-second limit, and is never asked twice while an earlier read is still stuck. If it's slow, missing or gives an error, the drive health check still uses the disk's own answer, and the details say why the list said nothing.
+- It's read through Windows' own scripting interface (WbemScripting) by late binding, so no package was added. The query asks for numbers only (the disk numbers PitStop already has), so nothing Windows reports can change what's asked.
+
+## The after-game report (builder's calls, for the owner to check)
+What it is: after a game closes, a small note by the clock says what probably held it back, with the numbers. It's a best guess from readings PitStop already takes, not a measurement of frames.
+
+**What counts as a game.** The window in front covers its whole screen, and its program file is in a games folder (a Steam library, or a folder whose name ends in "games" or is just "game", like `D:\Games`, `Epic Games` or `D:\Game`; the same rule the checkup already uses for games folders). Browsers, video players, call and chat apps, launchers, crash reporters, anti-cheat helpers, installers and updaters are never games, even in a games folder (an exact list of file names, plus a few words like "launcher" in the file name). A game is followed from the first reading it's in front until its process is gone; the same process number used again by a new process is a new game. Alt-tab, a loading screen or another window in front don't end it: the time away just isn't counted, and neither is the first reading after the game comes back to the front (the graphics card and the game's busiest part weren't read for it). A step of more than 15 seconds between readings (sleep, the game in the background, a stuck reading) isn't counted either, and the report says some time wasn't counted. At most 8 games are followed at once.
+
+**No report under 10 minutes** of the game in front.
+
+**What it never does.** It never looks inside a game: no reading its memory, no drawing over it, no hooking its graphics, no opening the game's process beyond what PitStop already reads for every app (its name, file, processor time, memory). It sends nothing online. It's not in History (nothing is changed on the PC).
+
+**The answers, in this order** (the first that fits wins):
+1. Can't tell: Windows gave processor numbers for less than half the time played.
+2. Graphics memory full: 95% or more full for at least a quarter of the time. The text says some games fill it on purpose, so it matters most if the game stuttered.
+3. Memory nearly full: 90% or more in use for at least a quarter of the time.
+4. Another app: one other app used 20% or more of the processor or graphics card for at least a quarter of the time. The game itself, Windows' desktop drawing and PitStop are never "another app".
+5. One busy core: the game's busiest part used 90% or more of one core for at least 40% of the time, while the processor as a whole wasn't busy that long and the graphics card wasn't maxed out.
+6. Processor: the processor as a whole was at 90% or more for at least 40% of the time and the graphics card wasn't maxed out.
+7. Graphics card: 95% or more for at least half the time. This is said to be normal and usually good. It never tells anyone to buy anything.
+8. Can't tell: the processor wasn't maxed out but Windows didn't give the graphics card's numbers for at least half the time.
+9. Nothing stood out. If the graphics card was under 60% for at least half the time, it adds that this often means a frame limit or V-Sync.
+
+It never says "the processor was fine" from the total alone: when PitStop couldn't see the game's busiest part, the report says it can't rule out one core. Short one-core spikes are mentioned but not blamed. Every report lists the numbers (averages and how much of the time each part was maxed out), and a "can't tell" line instead of a 0 for anything Windows didn't give.
+
+**The extra readings, and what they cost.**
+- Which window is in front, and whether it covers its screen: three quick Windows calls every reading (5 seconds by the clock, 1 second with the window open). Very small.
+- The program file of the window in front: asked once per process, only when it covers its screen (the same question PitStop already asks to name apps).
+- The graphics card's numbers by the clock: only while a game is in front, the 5-second reading also reads the graphics card counters (normally only read while PitStop's window is open). Expected cost: about the same as PitStop's own window being open, a fraction of a percent of one core every 5 seconds.
+- The game's busiest part: the thread times come in the same Windows answer as the process list PitStop already reads every time, so this is a little arithmetic, no extra question to Windows, and only for the game in front.
+- Graphics memory: one more counter in the same graphics card reading, plus each card's own memory size, asked once (DirectX's list of cards) and kept. Cards with 1 GB or less of their own (built into the processor) are left out, because they spill into the PC's memory and would always look full. If Windows gives no list, it's asked again after 10 minutes, not every time.
+- After a long pause in the graphics card readings (more than 15 seconds), the next reading is only a new starting point, because Windows would otherwise average it over the whole pause. This also fixes a stale first graphics card number when PitStop's window is opened.
+- The game's busiest part is forgotten whenever no game is in front, and a reading more than 15 seconds after the last one starts over; when no part of the game was seen in both readings it's "can't tell", never 0.
+- While no game is in front, nothing extra is read except which window is in front.
+
+**The note and the report.** The note by the clock comes only after the game closed, never while a game (or anything full screen) is in front, at most one per game session, and never takes the keyboard or mouse. If several games closed, it says how many more are waiting. Clicking it opens Game mode with that report open. Game mode lists the last reports; each has Open and Delete, and there's Delete all. Delete asks first and can't be undone. Settings has a switch, "After-game report" (on by default); off means nothing is followed, games being followed are forgotten, and no note comes. Old reports stay until deleted.
+
+**Where it's kept.** `game-reports.json` next to the settings, only on this PC, at most 10 reports, newest first. A damaged or oversized file reads as empty. Game names are cut to 64 letters, and hidden or control characters are taken out; the page shows every text as plain text.
+
+**Limits that stay.** It can't see frames per second, stutter or frame times, so it says "probably". It can't tell a frame limit from a game that's simply light. A game run from somewhere other than a games folder isn't followed. A game in a window that doesn't cover the screen isn't followed, and neither is a maximized window with a title bar (so a browser on a PC whose taskbar hides itself doesn't count). Readings of the graphics card are Windows' own; on some cards and drivers they're missing, and then the answer is "can't tell" or says it isn't sure.

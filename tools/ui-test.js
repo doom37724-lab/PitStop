@@ -64,6 +64,17 @@
     await sleep(1500);
     await shot("05-game-back-to-normal");
 
+    // ---- After-game reports: only the two made-up ones from the test data folder; no game is started ----
+    await until(() => document.querySelectorAll("#grCard .gr-open").length === 2, 20000, "made-up after-game reports");
+    document.querySelectorAll("#grCard .gr-open")[0].click();
+    await until(() => !el("gameReport").hidden, 5000, "after-game report box");
+    await sleep(250);
+    await shot("05b-after-game-report");
+    el("grDelete").click();
+    await confirmYes("05c-after-game-delete-confirm");
+    await until(() => document.querySelectorAll("#grCard .gr-open").length === 1, 10000, "one report deleted");
+    log("after-game reports: one deleted, " + document.querySelectorAll("#grCard .gr-open").length + " left");
+
     // ---- Startup: switch off the made-up entry ----
     await go("startup");
     await until(() => document.querySelector(".st-sw"), 20000, "startup list");
@@ -163,7 +174,7 @@
 
     // ---- Settings ----
     await go("settings");
-    await until(() => el("seWarn"), 10000, "settings");
+    await until(() => el("seWarn") && el("seGame"), 10000, "settings");
     await shot("15-settings");
     // the report is only looked at: pressing Copy would replace what's on the owner's clipboard
     el("seReport").click();

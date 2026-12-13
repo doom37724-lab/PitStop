@@ -47,6 +47,16 @@ New-ItemProperty -Path $run -Name "PitStopTest-UI" -Value "`"$dummy`" --from-sta
 $d = Start-Process $dummy -ArgumentList "--heavy" -PassThru
 Start-Sleep 3
 
+# two made-up after-game reports (no game is started; these are only for the page)
+New-Item -ItemType Directory -Force "$work\data" | Out-Null
+$reports = @{ Version = 1; Reports = @(
+  @{ Id = "uitest1"; Game = "Made Up Game"; Started = "2026-12-13T20:00:00"; Ended = "2026-12-13T20:42:00"; Minutes = 42; Answer = "processor"
+     Headline = "Your processor was maxed out for 31 minutes, but your graphics card was mostly idle."; Explain = "Made-up report for the click-through test."
+     Numbers = @("Played: 42 minutes with the game in front", "Processor, whole: average 93%", "Graphics card: average 41%"); Unsure = @() },
+  @{ Id = "uitest2"; Game = "Another <Made Up> Game"; Started = "2026-12-12T18:00:00"; Ended = "2026-12-12T18:15:00"; Minutes = 15; Answer = "nothing"
+     Headline = "Nothing stood out."; Explain = "Made-up report."; Numbers = @("Played: 15 minutes with the game in front"); Unsure = @("Made-up unsure line.") }) }
+$reports | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$work\data\game-reports.json"
+
 $env:PITSTOP_DATA_DIR = "$work\data"; $env:PITSTOP_SHOTS = $shots; $env:PITSTOP_TEST_JS = Join-Path $PSScriptRoot "ui-test.js"
 $p = Start-Process $exe -PassThru
 if (-not $p.WaitForExit(420000)) { "PitStop test timed out"; $p | Stop-Process }

@@ -38,7 +38,8 @@ public class BridgeTests : IDisposable
                 Wait = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(20), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(50)),
             })
         { FoldersToScan = _ => _folders, ToClipboard = _copied.Add, ShellChanged = () => _shellChanged, StartAdmin = psi => { _adminAsked.Add(psi); return null; },
-          CheckupReader = new MadeUpPc(), OpenUri = u => { lock (_opened) _opened.Add(u); }, CheckupTimeLimit = TimeSpan.FromSeconds(10) };
+          CheckupReader = new MadeUpPc(), OpenUri = u => { lock (_opened) _opened.Add(u); }, CheckupTimeLimit = TimeSpan.FromSeconds(10),
+          GameReports = new(Path.Combine(_dir, "reports")) };
     }
 
     public void Dispose()
@@ -93,6 +94,31 @@ public class BridgeTests : IDisposable
         throw new TimeoutException("no answer: " + answer);
     }
     static string? Text(JsonElement e, string name) => e.GetProperty(name).GetString();
+
+    // ---------- after-game reports ----------
+
+    [Fact]
+    public void After_game_reports_are_listed_deleted_and_switched_off_in_settings()
+    {
+        var empty = Ask(new { type = "gr.list" }, "gr.list");
+        Assert.True(empty.GetProperty("on").GetBoolean());
+        Assert.Empty(empty.GetProperty("reports").EnumerateArray());
+
+        foreach (var id in new[] { "a1", "b2" })
+            _bridge.GameReports.Add(new GameReport { Id = id, Game = "<b>Made Up</b>", Answer = "processor", Headline = "h", Explain = "e", Numbers = ["n"], Minutes = 12, Started = new DateTime(2026, 12, 13, 20, 5, 0) });
+        var list = Ask(new { type = "gr.list" }, "gr.list").GetProperty("reports").EnumerateArray().ToList();
+        Assert.Equal(["b2", "a1"], list.Select(r => Text(r, "id")));
+        Assert.Equal("<b>Made Up</b>", Text(list[0], "game"));                 // plain text; the page shows it as text
+        Assert.Equal("Sun 13 Dec, 8:05 PM", Text(list[0], "when"));
+
+        var left = Ask(new { type = "gr.delete", id = "a1" }, "gr.list").GetProperty("reports").EnumerateArray();
+        Assert.Equal(["b2"], left.Select(r => Text(r, "id")));
+        Assert.Empty(Ask(new { type = "gr.delete", all = true }, "gr.list").GetProperty("reports").EnumerateArray());
+
+        Ask(new { type = "se.save", warningsOn = true, cpuLimit = 70, memoryLimit = 40, minutes = 3, weeklyCheckOn = true, afterGameOn = false }, "se.state");
+        Assert.False(_settings.AfterGameReportOn);
+        Assert.False(Ask(new { type = "gr.list" }, "gr.list").GetProperty("on").GetBoolean());
+    }
 
     // ---------- history and uninstalling ----------
 

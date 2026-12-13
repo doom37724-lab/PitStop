@@ -31,6 +31,13 @@ public enum StorageBus { Unknown = 0, Scsi = 1, Atapi = 2, Ata = 3, Ieee1394 = 4
 public sealed record DiskReading(int Number, string? Model, IReadOnlyList<string> Letters, StorageBus Bus, bool Removable, bool? Resting, bool? SeekPenalty,
     bool? PredictFailure, string? HealthNote = null);
 
+/// <summary>
+/// One disk in Windows' own storage list (MSFT_PhysicalDisk in root\Microsoft\Windows\Storage), which normal programs can read.
+/// DeviceId is the disk's number for a disk that isn't in a drive pool. Health: 0 healthy, 1 warning, 2 unhealthy, 5 unknown.
+/// MediaType: 3 hard disk, 4 SSD, 5 SCM, 0 not said. Null = Windows didn't give that value.
+/// </summary>
+public sealed record StorageListDisk(string? DeviceId, int? Health, int? MediaType);
+
 public enum PowerPlan { Unknown, PowerSaver, Balanced, HighPerformance, Ultimate, Custom }
 /// <summary>The power mode slider (Windows 10 laptops, Windows 11). None = Balanced, nothing on top of the plan.</summary>
 public enum PowerMode { Unknown, None, BestEfficiency, BetterPerformance, BestPerformance }
@@ -53,6 +60,11 @@ public interface ICheckupReader
     IReadOnlyList<DiskReading>? Disks();
     PowerReading? Power();
     RestartReading? Restart();
+    /// <summary>
+    /// Windows' storage list, asked only about these disk numbers (the SSDs). Only asked when no disk that could be a hard disk
+    /// is resting (see Checkup.WhyNotAskStorageList). Null when Windows didn't answer.
+    /// </summary>
+    IReadOnlyList<StorageListDisk>? StorageList(IReadOnlyList<int> diskNumbers) => null;
 }
 
 // ---------- what PitStop makes of it (the "judging" half). Pure: no Windows calls, so made-up PCs can test every answer. ----------
@@ -105,8 +117,8 @@ public static class Checkup
     static string? Label(string id) => Pages.TryGetValue(id, out var p) ? p.Label : null;
 
     /// <summary>
-    /// Runs every check at once, away from the window. Each reading of the PC runs on a background thread of its own, at lower
-    /// priority, and all of them together have until the time limit: one that hasn't answered by then is "Can't tell", so one slow
+    /// Runs every check at once, away from the window. Each reading of the PC runs on a background thread of its own,
+    /// and all of them together have until the time limit: one that hasn't answered by then is "Can't tell", so one slow
     /// answer from Windows can't hold up the rest. A reading that throws is "Can't tell" too.
     /// A reading still stuck from an earlier run isn't started again (that would only pile up stuck threads, and ask a struggling
     /// drive again): that check stays "Can't tell" until Windows answers.
@@ -121,11 +133,8 @@ public static class Checkup
             lock (stuck)
             {
                 if (stuck.TryGetValue(key, out var old) && !old.IsCompleted) { reused.Add(old); return (Task<T>)old; }
-                var t = Task.Factory.StartNew(() =>
-                {
-                    Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                    return read();
-                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                // normal priority: at a lower one, a game using the whole processor kept these small readings waiting past the limit
+                var t = Task.Factory.StartNew(read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 stuck[key] = t;
                 return t;
             }
@@ -133,7 +142,14 @@ public static class Checkup
         var monitors = Read("monitors", reader.Monitors); var memory = Read("memory", reader.Memory); var drives = Read("drives", reader.Drives);
         var disks = Read("disks", reader.Disks); var power = Read("power", reader.Power); var restart = Read("restart", reader.Restart);
         var appList = Read("apps", () => { var a = apps(); return a?.ToList(); });
-        Task[] all = [monitors, memory, drives, disks, power, restart, appList];
+        // Windows' storage list is asked only after the disks were read, and only when that can't wake a resting hard disk
+        var storage = Read("storage", () =>
+        {
+            var why = WhyNotAskStorageList(disks.Result);   // waits for the disks; fails with them
+            return why is null ? (reader.StorageList(disks.Result!.Where(IsSsd).Select(d => d.Number).ToList()), (string?)null)
+                : ((IReadOnlyList<StorageListDisk>?)null, why);
+        });
+        Task[] all = [monitors, memory, drives, disks, power, restart, appList, storage];
         try { Task.WaitAll(all, limit); } catch (AggregateException) { }
 
         // the power reading only adds a note to the screen and memory checks: they go on without it if it isn't there
@@ -144,7 +160,7 @@ public static class Checkup
             ("memory", [memory], () => Memory(memory.Result, note?.HasBattery)),
             ("games", [appList, disks], () => Games(Games(appList.Result), disks.Result)),
             ("space", [drives], () => Space(drives.Result)),
-            ("health", [disks], () => Health(disks.Result)),
+            ("health", [disks], () => Health(disks.Result, StorageAnswer(storage, reused.Contains(storage), log))),
             ("power", [power], () => Power(power.Result)),
             ("restart", [restart], () => Restart(restart.Result)),
         };
@@ -164,6 +180,15 @@ public static class Checkup
             }
         }
         return results;
+    }
+
+    /// <summary>What Windows' storage list said, or why it said nothing. It only adds to the drive health check, so its own trouble never fails that check.</summary>
+    static (IReadOnlyList<StorageListDisk>? list, string? note) StorageAnswer(Task<(IReadOnlyList<StorageListDisk>?, string?)> t, bool fromBefore, Action<string, Exception>? log)
+    {
+        if (t.IsCompletedSuccessfully) return t.Result.Item1 is null && t.Result.Item2 is null ? (null, "Windows' storage list didn't answer") : t.Result;
+        if (!t.IsCompleted) return (null, fromBefore ? "Windows' storage list still hadn't answered from an earlier check" : "Windows' storage list took too long to answer");
+        if (t.Exception?.InnerException is { } ex && ex is not AggregateException) log?.Invoke("the checkup: storage list", ex);
+        return (null, "Windows' storage list gave an error");
     }
 
     /// <summary>Readings that were still running when an earlier checkup stopped waiting, by reader.</summary>
@@ -322,6 +347,9 @@ public static class Checkup
     ];
     static bool IsPitStop(InstalledApp a) => InstalledApps.IsPitStop(a);
 
+    /// <summary>A program file inside a Steam library or a Games folder (used by the after-game report).</summary>
+    public static bool InGamesFolder(string exePath) => LooksLikeGameFolder(exePath);
+
     static bool LooksLikeGameFolder(string location) =>
         location.Split('\\', '/', StringSplitOptions.RemoveEmptyEntries).SkipLast(1)   // a folder called "Games" holds games; it isn't one itself
             .Any(p => p.Equals("steamapps", StringComparison.OrdinalIgnoreCase) || Letters(p).EndsWith("games") || Letters(p) == "game");
@@ -429,34 +457,106 @@ public static class Checkup
     static string DiskName(DiskReading d) =>
         (string.IsNullOrWhiteSpace(d.Model) ? $"Disk {d.Number}" : d.Model.Trim()) + (d.Letters.Count > 0 ? $" ({string.Join(", ", d.Letters)})" : " (no drive letter)");
 
-    public static CheckResult Health(IReadOnlyList<DiskReading>? disks)
+    /// <summary>A disk PitStop counts as an SSD: Windows says it doesn't spin, or it's NVMe. Only these are asked about their health.</summary>
+    public static bool IsSsd(DiskReading d) => d.SeekPenalty == false || d.Bus == StorageBus.Nvme;
+
+    /// <summary>
+    /// Why Windows' storage list isn't asked this time, or null when it may be. Microsoft's documentation doesn't say whether reading
+    /// that list sends commands to every disk, and Windows doesn't always know when a hard disk has spun itself down, so it's only read
+    /// on a PC where every disk PitStop can see is an SSD, none sits in a storage pool or RAID set (whose disks PitStop can't see one by one),
+    /// no disk number is missing in between, and no disk was resting. Hard disks are left as they are.
+    /// </summary>
+    public static string? WhyNotAskStorageList(IReadOnlyList<DiskReading>? disks)
+    {
+        if (disks is null || disks.Count == 0) return "Windows didn't list your disks";
+        if (!disks.Any(IsSsd)) return "there's no SSD to ask about";
+        if (disks.Any(d => !IsSsd(d))) return "this PC has a disk that may be a hard disk, and asking Windows' storage list might wake it";
+        if (disks.Any(d => d.Bus is StorageBus.Spaces or StorageBus.Raid)) return "some disks are in a storage pool or RAID set PitStop can't see into, and asking Windows' storage list might wake one";
+        var numbers = disks.Select(d => d.Number).Distinct().Order().ToList();
+        if (numbers[0] != 0 || numbers[^1] != numbers.Count - 1) return "PitStop couldn't see every disk, and asking Windows' storage list might wake one it couldn't see";
+        if (disks.Any(d => d.Resting == true)) return "a drive was resting, and asking Windows' storage list might wake it";
+        return null;
+    }
+
+    /// <summary>Windows' storage list's answer for one disk: 0 no problem, 1 warning, 2 unhealthy, or null when it has none PitStop can use.</summary>
+    public static int? ListHealthFor(DiskReading d, IReadOnlyList<StorageListDisk>? list)
+    {
+        if (list is null || d.Resting == true) return null;
+        var key = d.Number.ToString(Inv);
+        var match = list.Where(x => x.DeviceId?.Trim() == key).ToList();
+        if (match.Count != 1) return null;                      // missing, or two answers for one disk: use neither
+        var m = match[0];
+        if (m.MediaType == 3) return null;                     // the list calls it a hard disk: hard disks are left as they are
+        if (!IsSsd(d)) return null;                             // only SSDs are asked about
+        return m.Health is 0 or 1 or 2 ? m.Health : null;      // 5 = the list doesn't know either
+    }
+
+    /// <summary>Where a disk's health answer came from, in words. When the two places disagree, it says so.</summary>
+    static string Source(int? own, int? listed)
+    {
+        static string Own(int v) => v == 2 ? "the disk itself warns it may fail" : "the disk itself reports no problem";
+        static string List(int v) => v switch { 2 => "Windows' storage list calls it unhealthy", 1 => "Windows' storage list marks it with a warning", _ => "Windows' storage list reports no problem" };
+        if (own is int o && listed is int l)
+            return o == l ? (o == 0 ? "the disk itself and Windows' storage list both report no problem" : "the disk itself and Windows' storage list agree")
+                : $"{Own(o)}, but {List(l)}; PitStop shows the worse of the two";
+        return own is int o2 ? Own(o2) : List(listed!.Value);
+    }
+
+    public static CheckResult Health(IReadOnlyList<DiskReading>? disks) => Health(disks, (null, null));
+
+    /// <summary>
+    /// Drive health from two places: the disk's own "may fail" warning, and Windows' storage list. When both answer and they
+    /// disagree, the worse answer is shown, and the details say which place said what.
+    /// </summary>
+    public static CheckResult Health(IReadOnlyList<DiskReading>? disks, (IReadOnlyList<StorageListDisk>? list, string? note) storage)
     {
         const string id = "health";
         const string goodWhy = "A Good here doesn't promise a drive is fine: drives can also fail without any warning, so keep a backup of what matters.";
         const string unknownWhy = "PitStop only asks SSDs about their health, because asking a hard disk can wake it up when it's resting. "
             + "USB drives, and drives behind RAID or a drive pool, don't report it to normal programs, and PitStop doesn't use admin rights to ask.";
+        const string backUp = "Back up what matters on it first (photos, documents, game saves), to another drive or online. Then think about replacing it. PitStop doesn't test or repair drives.";
         if (disks is null || disks.Count == 0)
             return new(id, TitleOf(id), Verdict.CantTell, "Windows didn't list your disks.", unknownWhy, "The drive maker's own app can usually show its health.");
 
-        var failing = new List<DiskReading>(); var details = new List<string>(); int good = 0;
+        var failing = new List<string>(); var warned = new List<string>(); var details = new List<string>(); int good = 0, fromList = 0;
         foreach (var d in disks)
         {
             var name = DiskName(d);
-            if (d.PredictFailure == true) { failing.Add(d); details.Add($"{name}: Windows reports it may be failing."); }
-            else if (d.PredictFailure == false) { good++; details.Add($"{name}: Windows reports no problem."); }
-            else details.Add($"{name}: can't tell, " + (d.HealthNote ?? (d.Resting == true ? "it was resting, and PitStop doesn't wake drives to ask" : "Windows didn't say")) + ".");
+            int? own = d.PredictFailure switch { true => 2, false => 0, null => null };
+            int? listed = ListHealthFor(d, storage.list);
+            if (listed is not null && own is null) fromList++;
+            int? worst = own is null ? listed : listed is null ? own : Math.Max(own.Value, listed.Value);
+            string source = worst is null ? "" : Source(own, listed);
+            switch (worst)
+            {
+                case 2: failing.Add(name); details.Add($"{name}: may be failing ({source})."); break;
+                case 1: warned.Add(name); details.Add($"{name}: worth a look ({source}). A warning can mean the drive is wearing out or has reported a problem; Windows doesn't say which here."); break;
+                case 0: good++; details.Add($"{name}: no problem reported ({source})."); break;
+                default:
+                    var why = d.HealthNote ?? (d.Resting == true ? "it was resting, and PitStop doesn't wake drives to ask" : "Windows didn't say");
+                    if (IsSsd(d) && d.Resting != true && storage.list is null && storage.note is not null) why += ", and " + storage.note;
+                    else if (IsSsd(d) && d.Resting != true && storage.list is not null) why += ", and Windows' storage list had no answer for it";
+                    details.Add($"{name}: can't tell, {why}.");
+                    break;
+            }
         }
-        if (failing.Count > 0)
-            return new(id, TitleOf(id), Verdict.WorthALook,
-                failing.Count == 1 ? $"Windows reports that {DiskName(failing[0])} may be failing." : $"Windows reports that {failing.Count} disks may be failing.",
-                "Drives warn like this when their own checks see trouble. The warning doesn't say when it might fail.",
-                "Back up what matters on it first (photos, documents, game saves), to another drive or online. Then think about replacing it. PitStop doesn't test or repair drives.")
+        if (failing.Count > 0 || warned.Count > 0)
+        {
+            var all = failing.Concat(warned).ToList();
+            string found = failing.Count > 0
+                ? (failing.Count == 1 ? $"Windows reports that {failing[0]} may be failing." : $"Windows reports that {failing.Count} disks may be failing.")
+                : (warned.Count == 1 ? $"Windows marks {warned[0]} with a health warning." : $"Windows marks {warned.Count} disks with a health warning.");
+            if (failing.Count > 0 && warned.Count > 0) found += warned.Count == 1 ? $" It also marks {warned[0]} with a warning." : $" It also marks {warned.Count} more with a warning.";
+            return new(id, TitleOf(id), Verdict.WorthALook, found,
+                "Drives warn like this when their own checks see trouble. The warning doesn't say when, or whether, it might fail. The details say where each answer came from.",
+                all.Count == 1 ? backUp : backUp.Replace("on it first", "on them first"))
             { Details = details, Settings = Label(id) };
+        }
         if (good == 0)
             return new(id, TitleOf(id), Verdict.CantTell, "PitStop couldn't get a health report from your disks.", unknownWhy,
                 "The drive maker's own app can usually show its health.") { Details = details };
         return new(id, TitleOf(id), Verdict.Good, (good == 1 ? "Windows reports no problem with your disk." : "Windows reports no problems with your disks.") + CouldntTell(disks.Count - good, "disk"),
-            goodWhy, "Nothing to do.") { Details = details };
+            goodWhy + (fromList > 0 ? " Some answers come from Windows' storage list, because the disk itself didn't say." : ""), "Nothing to do.") { Details = details };
     }
 
     // ---------- 6. a power-saving mode left on ----------

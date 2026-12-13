@@ -18,9 +18,19 @@ public static unsafe class ProcessReader
     const int OffNext = 0, OffPrivateWs = 8, OffCreateTime = 32, OffUserTime = 40, OffKernelTime = 48,
               OffImageName = 56, OffPid = 80, OffParent = 88, OffSession = 100, OffReadXfer = 232, OffWriteXfer = 240, OffOtherXfer = 248;
 
+    // Right after each process come its threads (SYSTEM_THREAD_INFORMATION, 80 bytes each on 64-bit): kernel time at 0, user time
+    // at 8, thread id at 48. The process part is 256 bytes; the thread count is at 4. Only read for one process, the game in front.
+    const int OffThreadCount = 4, ProcessInfoSize = 256, ThreadInfoSize = 80, OffThreadKernel = 0, OffThreadUser = 8, OffThreadId = 48;
+
     static int _bufferSize = 512 * 1024;
 
-    public static List<ProcSample> ReadAll()
+    public static List<ProcSample> ReadAll() => ReadAll(0, out _);
+
+    /// <summary>
+    /// Also gives the processor time of each thread of one process (pid 0 = none), from the same answer, so the process isn't
+    /// opened or looked inside. Null when that process isn't there or its numbers don't add up.
+    /// </summary>
+    public static List<ProcSample> ReadAll(int threadsOf, out List<(long id, long cpu)>? threads)
     {
         while (true)
         {
@@ -36,18 +46,21 @@ public static unsafe class ProcessReader
                     continue;
                 }
                 if (status != 0) throw new InvalidOperationException($"NtQuerySystemInformation failed: 0x{status:X8}");
-                return Parse((byte*)buf);
+                return Parse((byte*)buf, Math.Clamp(needed, 0, size), threadsOf, out threads);   // only what Windows filled in
             }
             finally { NativeMemory.Free(buf); }
         }
     }
 
-    static List<ProcSample> Parse(byte* p)
+    static List<ProcSample> Parse(byte* start, int size, int threadsOf, out List<(long id, long cpu)>? threads)
     {
         var list = new List<ProcSample>(400);
+        threads = null;
+        byte* p = start;
         while (true)
         {
             int pid = (int)*(nint*)(p + OffPid);
+            if (threadsOf != 0 && pid == threadsOf) threads = Threads(p, start + size);
             if (pid != 0) // pid 0 = "System Idle Process", not a real program
             {
                 ushort nameLen = *(ushort*)(p + OffImageName);
@@ -64,6 +77,21 @@ public static unsafe class ProcessReader
             uint next = *(uint*)(p + OffNext);
             if (next == 0) break;
             p += next;
+        }
+        return list;
+    }
+
+    static List<(long, long)>? Threads(byte* p, byte* end)
+    {
+        uint count = *(uint*)(p + OffThreadCount), next = *(uint*)(p + OffNext);
+        byte* first = p + ProcessInfoSize;
+        long room = (next != 0 ? p + next : end) - first;   // the threads must fit before the next process (or the end)
+        if (count == 0 || count > 100_000 || room < 0 || (long)count * ThreadInfoSize > room) return null;
+        var list = new List<(long, long)>((int)count);
+        for (int i = 0; i < count; i++)
+        {
+            byte* t = first + i * ThreadInfoSize;
+            list.Add(((long)*(nint*)(t + OffThreadId), *(long*)(t + OffThreadKernel) + *(long*)(t + OffThreadUser)));
         }
         return list;
     }
