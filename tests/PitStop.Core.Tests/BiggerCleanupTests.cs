@@ -76,6 +76,13 @@ public class UninstallTests
 {
     static InstalledApp App(string name, string? loc, string uninstall = "x.exe") => new(name, name, null, "1.0", null, null, uninstall, true, InstalledApps.GroupName(name)) { Location = loc };
 
+    [Theory]
+    [InlineData("PitStop (All users)", @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + JustMeCopy.AppId, true)]
+    [InlineData("PitStop", @"HKCU\x", true)]
+    [InlineData("PitStop Test App", @"HKCU\x", false)]
+    public void PitStop_knows_itself_under_every_name(string name, string id, bool itself) =>
+        Assert.Equal(itself, InstalledApps.IsPitStop(App(name, null) with { Id = id }));
+
     [Fact]
     public void Shared_folders_dont_belong_to_one_app()
     {

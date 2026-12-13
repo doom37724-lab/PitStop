@@ -49,6 +49,8 @@ Only if **Startup** shows an app marked "Everyone on this PC". Pick one marked "
   - **What you lose:** the app, and maybe its settings and saved files. To get it back you have to install it again.
   - Check: the app is gone from Windows **Settings → Apps**, and PitStop doesn't say "removed" when it isn't.
 
+- [ ] **After that uninstall**, click **Look** when PitStop offers to look for leftovers. Only looking changes nothing. If something in the list isn't that app's, don't tick it and tell us. What you do tick goes to the Recycle Bin, and **History** can put it back.
+
 ## What to send back
 1. In PitStop: **Settings → Copy test report**. Read the text first, then click **Copy** and paste it in a message. PitStop sends nothing by itself.
 2. Which steps went wrong, with a screenshot. Screenshots can show your name or file names, so look before you send.

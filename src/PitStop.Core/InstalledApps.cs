@@ -84,6 +84,10 @@ public sealed partial class InstalledApps(History history) : IUndoer
     /// <summary>Short names matched as whole words only ("git" must not match "Digital").</summary>
     static readonly string[] SideBySideWords = ["git", "jdk", "jre"];
 
+    /// <summary>PitStop itself. By its id: next to an older copy, the installer lists it as "PitStop (All users)".</summary>
+    public static bool IsPitStop(InstalledApp app) =>
+        app.Id.EndsWith(@"\" + JustMeCopy.AppId, StringComparison.OrdinalIgnoreCase) || app.Name.Equals("PitStop", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsSideBySide(string name) =>
         SideBySide.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase))
         || SideBySideWords.Any(w => Regex.IsMatch(name, $@"\b{w}\b", RegexOptions.IgnoreCase));
@@ -205,7 +209,7 @@ public sealed partial class InstalledApps(History history) : IUndoer
         if (app is null) return Refuse("Uninstall an app", [], new { Id = id }, "That app isn't in Windows' list any more. It may already be gone.");
         var title = $"Uninstall {app.Name}";
         string[] lines = [$"{app.Name} {app.Version}".Trim()];
-        if (IsSideBySide(app.Name) || app.Name.Equals("PitStop", StringComparison.OrdinalIgnoreCase))
+        if (IsSideBySide(app.Name) || IsPitStop(app))
             return Refuse(title, lines, new { app.Id }, $"PitStop doesn't remove {app.Name}: other apps and tools need it.");
         if (_shown.TryGetValue(id, out var shown) && shown != (app.Uninstall, app.QuietUninstall)) return Refuse(title, lines, new { app.Id }, ChangedNote(app.Name));
         var plan = MakePlan(app, FindLaunchers());

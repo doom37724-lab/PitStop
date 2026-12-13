@@ -354,7 +354,7 @@ sealed class Bridge
                     var progress = new ThrottledFiles(v => Send("sx.progress", new { path, files = v.files, where = v.where }));
                     var level = _storage.Open(path, progress, cts.Token);
                     // folders that belong to exactly one installed app get an Uninstall button
-                    var byFolder = _apps.List().Where(a => a.Location is not null && !InstalledApps.IsSideBySide(a.Name) && a.Name != "PitStop")
+                    var byFolder = _apps.List().Where(a => a.Location is not null && !InstalledApps.IsSideBySide(a.Name) && !InstalledApps.IsPitStop(a))
                         .GroupBy(a => a.Location!, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
                         .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
                     object? AppFor(string p) => byFolder.TryGetValue(p.TrimEnd('\\'), out var a) ? AppView(a) : null;
@@ -584,7 +584,7 @@ sealed class Bridge
         return new
         {
             a.Id, a.Name, a.Publisher, a.Version, installed = a.Installed?.ToString("d MMM yyyy"), bytes = a.Bytes, size = a.Bytes is long b ? Explain.Bytes(b) : null,
-            a.PerUser, sideBySide = InstalledApps.IsSideBySide(a.Name) || a.Name == "PitStop", a.Location,
+            a.PerUser, sideBySide = InstalledApps.IsSideBySide(a.Name) || InstalledApps.IsPitStop(a), a.Location,
             quiet = plan.Quiet, how = plan.How, refusal = plan.Refusal, admin = plan.Admin,
         };
     }

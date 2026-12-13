@@ -131,7 +131,7 @@ Exact colours and fonts (to be shown to the owner), code layout, the known-apps 
 - Versions up to 0.3.1 told the uninstaller to delete everything, and an update adds to that old list instead of replacing it. So the uninstaller moves the history to a folder next door (`PitStop.kept-<date>`) while it works, then puts it back. If it gets cut off halfway, the next install puts it back. If the history can't be moved, the uninstall stops.
 - Each installer comes with a checksum file. The build stops when a package has a known security problem.
 
-# Version 0.4 (in progress): job 1, what an uninstaller left behind
+# Version 0.4: job 1, what an uninstaller left behind
 
 ## What the owner sees
 - After PitStop sees that an app is really gone, it offers to **look for what it left behind**. History has the same button on each "Removed" entry. Looking changes nothing.
