@@ -7,6 +7,7 @@
 - Startup shows Run entries and Startup folders. It doesn't show Microsoft Store apps' startup items, scheduled tasks or services yet.
 - Added for safety: cleanup never looks inside program or game folders (any folder with .exe/.dll files) or hidden folders, because games ship duplicate files on purpose.
 - Startup can also switch entries back **on** (also recorded and undoable).
+- "Start PitStop with Windows" is **not** ticked in the installer. Adding itself to startup is the owner's choice.
 - Not tested yet: the Windows admin prompt for all-users startup apps, Windows 10, and a friend's PC (see `docs/friend-test.md`).
 
 ## Why
@@ -21,7 +22,7 @@ The owner saw the "Zyon Optimizer" TikTok ad and liked the idea: one app that sh
 6. **Proper installer** that works on friends' PCs, **Windows 10 and 11** (owner's pick).
 
 ## Non-goals (not in version 1)
-- Uninstalling apps, browser extension review, backups, monthly reports. Maybe later.
+- Uninstalling apps (added in 0.2 and 0.3), browser extension review, backups, monthly reports. Maybe later.
 - Auto-updates. Friends get a new installer by hand for now.
 
 ## Anti-goals (a failure even if it "works")
@@ -29,7 +30,7 @@ The owner saw the "Zyon Optimizer" TikTok ad and liked the idea: one app that sh
 - **Running Windows Defender or any antivirus scan.**
 - Registry "cleaners", turning off Windows security, Windows Update or Windows services.
 - Fake or scary numbers. Every number shown is measured, and if something can't be known (like when an app was last used), the app says so.
-- A change that can't be undone. The one honest exception: cleanup files can only be put back while they're still in the Recycle Bin, and the app says that.
+- A change that can't be undone. The one honest exception: cleanup files can only be put back while they're still in the Recycle Bin, and the app says that. *(Since 0.2 there are two more: Windows leftovers and removed apps, see below.)*
 - A heavy app. A PC-speed app must not itself slow the PC: aim for under 1% CPU and about 100 MB of memory with the window open, less when it's only the icon by the clock.
 - A generic "AI-made" look. It must look hand-made and polished.
 
@@ -43,7 +44,7 @@ The owner saw the "Zyon Optimizer" TikTok ad and liked the idea: one app that sh
 ## How it's built (decided)
 - **One program, `PitStop.exe`.** A C# window with a WebView2 inside, which shows the HTML/CSS/JS screen. The C# side measures things and makes changes; the screen only shows things and sends the owner's picks back.
 - **Self-contained:** friends don't need to install .NET.
-- **Installer:** Inno Setup (free, standard). Installs to Program Files, adds a Start menu entry and a "Start PitStop with Windows" tick box (on by default, since it lives by the clock). Uninstalls cleanly. **Unsigned**, so friends see the "Windows protected your PC" warning the first time; a paid signing certificate is a later choice.
+- **Installer:** Inno Setup (free, standard). Installs to Program Files, adds a Start menu entry and a "Start PitStop with Windows" tick box (off by default). Uninstalling asks whether to keep the undo history and settings; keeping is the default. **Unsigned**, so friends see the "Windows protected your PC" warning the first time; a paid signing certificate is a later choice.
 - **Admin rights only when needed:** PitStop runs as a normal user and asks Windows for permission only for steps that need it, like turning off an all-users startup app or cleaning Windows' own temp folder.
 - **Saved data** (game mode picks, undo history, settings) goes in `%LOCALAPPDATA%\PitStop\` as plain JSON files, readable and backed up together.
 - **Startup app explanations** come from a list built into the app ("Steam — game launcher, not needed at startup"). Nothing is sent online. Unknown apps show the maker and file location, plus "PitStop doesn't know this one."
@@ -81,12 +82,12 @@ Dark background, one accent colour, rounded cards, big round progress rings. Lef
 ## Safety rules built into the code
 - A blocklist of things PitStop must never touch: Windows system folders, security software, Windows Update, services.
 - No change runs without a click on a confirm button that lists exactly what will happen.
-- No permanent delete anywhere in the code. Files only ever go to the Recycle Bin.
+- No permanent delete of the owner's files anywhere in the code. They only ever go to the Recycle Bin. *(Since 0.2, Windows' own cleaner removes the Windows leftovers the owner ticks, and an app's own uninstaller removes that app.)*
 
 ## Building and testing
 - Built in small steps, with screenshots shown along the way. First step: the window with the live "what's slow" view.
 - Tested gently on the owner's PC, one window at a time, watching PitStop's own CPU and memory, with no graphics card stress. Then tested on a clean Windows 10 or 11 (Windows Sandbox or a friend's PC) before sharing.
-- Local git only; no GitHub without asking.
+- Public on GitHub since 0.2 (owner's decision).
 
 ## Left to the builder
 Exact colours and fonts (to be shown to the owner), code layout, the known-apps list contents, and the duplicate-scan details.
@@ -110,3 +111,10 @@ Exact colours and fonts (to be shown to the owner), code layout, the known-apps 
 - **Every drive:** finds **big files** (500 MB or more, not changed for 6+ months) and **duplicates** (10 MB or more) on all fixed drives. It always skips: Windows, Program Files, ProgramData, AppData, the Recycle Bin, program/game folders (.exe/.dll), **project folders** (containing .git, project.godot, package.json or a .sln, so game and code projects are never touched), hidden/system folders, and online-only cloud files. It runs at low priority with a real progress ring, and remembers the last results.
 - **Weekly check:** runs only when the PC is idle (CPU under 30%, no full-screen game), at low priority, own files only (no admin prompt in the background). It shows a note by the clock if 2 GB or more could be freed. The day of the last check is kept in settings.
 - **Bigger and cleaner screens:** Cleanup becomes one page with a big "You could free up X GB" summary and four sections: **Your files** (Recycle Bin, undoable) · **Windows leftovers** (permanent, admin) · **Apps installed twice** · **All installed apps**. The Overview gets a **drive space card** (free/used bar for each drive) and a "Free up X GB" button once a scan has run.
+
+---
+
+# Version 0.3.2: installer and downloads
+- **Uninstalling PitStop keeps the undo history and settings** unless the owner says No. A silent uninstall always keeps them. Only the screen's cache (the `WebView2` folder) is always removed.
+- Versions up to 0.3.1 told the uninstaller to delete everything, and an update adds to that old list instead of replacing it. So the uninstaller moves the history to a folder next door (`PitStop.kept-<date>`) while it works, then puts it back. If it gets cut off halfway, the next install puts it back. If the history can't be moved, the uninstall stops.
+- Each installer comes with a checksum file. The build stops when a package has a known security problem.
