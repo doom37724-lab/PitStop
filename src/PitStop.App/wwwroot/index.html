@@ -17,17 +17,17 @@
       </div>
     </div>
     <nav>
-      <a class="nav on" data-view="overview"><svg viewBox="0 0 24 24"><path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/></svg>Overview</a>
-      <a class="nav" data-view="game"><svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>Game mode</a>
-      <a class="nav" data-view="startup"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg>Startup</a>
-      <a class="nav" data-view="cleanup"><svg viewBox="0 0 24 24"><path d="M14 4l-4 9"/><path d="M6 13h9l2 7H4z"/></svg>Cleanup</a>
-      <a class="nav" data-view="storage"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>Storage</a>
-      <a class="nav" data-view="history"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/></svg>History</a>
-      <a class="nav" data-view="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</a>
+      <a class="nav on" role="button" tabindex="0" data-view="overview"><svg viewBox="0 0 24 24"><path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/></svg>Overview</a>
+      <a class="nav" role="button" tabindex="0" data-view="game"><svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>Game mode</a>
+      <a class="nav" role="button" tabindex="0" data-view="startup"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg>Startup</a>
+      <a class="nav" role="button" tabindex="0" data-view="cleanup"><svg viewBox="0 0 24 24"><path d="M14 4l-4 9"/><path d="M6 13h9l2 7H4z"/></svg>Cleanup</a>
+      <a class="nav" role="button" tabindex="0" data-view="storage"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>Storage</a>
+      <a class="nav" role="button" tabindex="0" data-view="history"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/></svg>History</a>
+      <a class="nav" role="button" tabindex="0" data-view="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</a>
     </nav>
     <div class="promise">
       <b>You're in control.</b>
-      Nothing on this PC changes unless you pick it, and every change can be undone in History, except removing an app or Windows leftovers (PitStop says so before you do those).
+      Nothing changes unless you pick it. Every change can be undone in History, except removing apps and Windows leftovers: PitStop warns you before those. Files can be put back until the Recycle Bin is emptied.
     </div>
   </aside>
 
@@ -88,7 +88,7 @@
    </div>
 
    <div class="view" id="v-cleanup">
-    <header><div><h1>Cleanup</h1><p class="sub">Find files you probably don't need. What you pick goes to the <b>Recycle Bin</b>, never deleted for good, and can be put back from History.</p></div></header>
+    <header><div><h1>Cleanup</h1><p class="sub">Find things you probably don't need. Your files go to the <b>Recycle Bin</b> and can be put back from History. Windows leftovers and apps are removed for good, and PitStop says so first.</p></div></header>
     <div id="clBody"></div>
    </div>
 
@@ -99,7 +99,7 @@
    </div>
 
    <div class="view" id="v-history">
-    <header><div><h1>History</h1><p class="sub">Every change PitStop has made, newest first. Undo any one of them, or all of them.</p></div>
+    <header><div><h1>History</h1><p class="sub">Every change PitStop has made, newest first. Put back one of them, or all that can be undone.</p></div>
       <button class="btn ghost" id="hiUndoAll">Undo everything</button></header>
     <div id="hiBody"><div class="loading"><span class="spin"></span>Loading…</div></div>
    </div>
@@ -115,6 +115,14 @@
       <h3 id="mTitle"></h3>
       <div id="mBody"></div>
       <div class="actions"><button class="btn ghost" id="mNo">Cancel</button><button class="btn" id="mYes">Go ahead</button></div>
+    </div>
+  </div>
+  <div class="modal" id="report" hidden>
+    <div class="box wide" role="dialog" aria-modal="true" aria-labelledby="rpTitle" aria-describedby="rpInfo">
+      <h3 id="rpTitle">Test report</h3>
+      <p id="rpInfo">This is the whole report. Names and folders are taken out. <b>Nothing is sent anywhere</b>: Copy only puts this text on your clipboard, and you choose where to paste it.</p>
+      <textarea id="rpText" readonly spellcheck="false" aria-label="The report"></textarea>
+      <div class="actions"><span class="what" id="rpSaid" role="status" aria-live="polite"></span><button class="btn" id="rpCopy">Copy</button><button class="btn ghost" id="rpClose">Close</button></div>
     </div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

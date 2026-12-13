@@ -39,7 +39,7 @@ public class SamplerTests
         Thread.Sleep(500);
         var snap = s.Sample();
         Assert.True(snap.MemTotal > 0);
-        Assert.InRange(snap.MemUsed, 1, snap.MemTotal);
+        Assert.InRange(snap.MemUsed!.Value, 1, snap.MemTotal!.Value);
         Assert.True(snap.Apps.Count > 10);
         Assert.NotNull(snap.CpuPercent);
         Assert.InRange(snap.CpuPercent!.Value, 0, 100);

@@ -13,12 +13,13 @@ static class View
     public static object From(Snapshot s)
     {
         var apps = s.Apps;
-        double memPct = s.MemTotal > 0 ? 100.0 * s.MemUsed / s.MemTotal : 0;
 
         var cpu = apps.OrderByDescending(a => a.CpuPercent).Take(5)
             .Select(a => new Item(a.Name, a.CpuPercent, Pct(a.CpuPercent), Explain.CpuLine(a))).ToList();
+        // the share only sets how long the bar is; without the PC's total the bars are compared with the biggest program instead
+        double memWhole = s.MemTotal is > 0 ? s.MemTotal.Value : Math.Max(1, apps.Count == 0 ? 1 : apps.Max(a => a.MemoryBytes));
         var mem = apps.OrderByDescending(a => a.MemoryBytes).Take(5)
-            .Select(a => new Item(a.Name, s.MemTotal > 0 ? 100.0 * a.MemoryBytes / s.MemTotal : 0, Explain.Bytes(a.MemoryBytes), Explain.MemoryLine(a, s.MemTotal))).ToList();
+            .Select(a => new Item(a.Name, 100.0 * a.MemoryBytes / memWhole, Explain.Bytes(a.MemoryBytes), Explain.MemoryLine(a, s.MemTotal))).ToList();
         double topIo = Math.Max(1, apps.Count == 0 ? 1 : apps.Max(a => a.IoBytesPerSec));
         var disk = apps.OrderByDescending(a => a.IoBytesPerSec).Take(5)
             .Select(a => new Item(a.Name, 100.0 * a.IoBytesPerSec / topIo, Explain.Bytes((long)a.IoBytesPerSec) + "/s", Explain.DiskLine(a))).ToList();
@@ -39,8 +40,8 @@ static class View
         {
             type = "snapshot",
             cpu = s.CpuPercent,
-            mem = memPct,
-            memText = $"{Explain.Bytes(s.MemUsed)} of {Explain.Bytes(s.MemTotal)}",
+            mem = s.MemPercent,   // null = the reading failed; the page says "Not available"
+            memText = Explain.MemoryInUse(s),
             disk = s.DiskActivePercent,
             gpu = s.GpuPercent,
             headlines = head,

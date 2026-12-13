@@ -29,6 +29,8 @@ public sealed class HogWatch(HogLimits limits)
         // a long gap (the PC slept) or the clock going backwards: start counting again
         if (gap > MaxGap || gap < TimeSpan.Zero) { _cpuSince.Clear(); _memSince.Clear(); }
         _lastFeed = now;
+        bool memKnown = s.MemTotal is > 0;
+        if (!memKnown) _memSince.Clear();   // the memory reading failed: it proves nothing, so memory starts counting again. CPU carries on.
         var result = new List<HogWarning>();
         var seen = new HashSet<string>();
 
@@ -36,9 +38,9 @@ public sealed class HogWatch(HogLimits limits)
         {
             if (NeverWarnAbout.Contains(a.Name, StringComparer.OrdinalIgnoreCase)) continue;
             seen.Add(a.Name);
-            double memPct = s.MemTotal > 0 ? 100.0 * a.MemoryBytes / s.MemTotal : 0;
+            double memPct = memKnown ? 100.0 * a.MemoryBytes / s.MemTotal!.Value : 0;
             bool cpuOver = Track(_cpuSince, a.Name, a.CpuPercent >= Limits.CpuPercent, now);
-            bool memOver = Track(_memSince, a.Name, memPct >= Limits.MemoryPercent, now);
+            bool memOver = memKnown && Track(_memSince, a.Name, memPct >= Limits.MemoryPercent, now);
             if (!Enabled || !(cpuOver || memOver)) continue;
             if (_lastWarned.TryGetValue(a.Name, out var last) && now >= last && now - last < TimeSpan.FromMinutes(Limits.CooldownMinutes)) continue;
 
