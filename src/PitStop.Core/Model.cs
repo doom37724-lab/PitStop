@@ -9,7 +9,11 @@ public sealed record ProcSample(int Pid, string ExeName, long CreateTime, long C
 }
 
 /// <summary>One program (all of its processes added together) over the last sample period.</summary>
-public sealed record AppUsage(string Name, double CpuPercent, long MemoryBytes, double IoBytesPerSec, double GpuPercent, int ProcessCount);
+public sealed record AppUsage(string Name, double CpuPercent, long MemoryBytes, double IoBytesPerSec, double GpuPercent, int ProcessCount)
+{
+    /// <summary>Like GpuPercent, without the card's separate video parts (recording, streaming, playing video), which don't take time from a game. Null = not worked out.</summary>
+    public double? GpuDrawPercent { get; init; }
+}
 
 /// <summary>Everything the screen shows for one tick. Null means "could not be measured".</summary>
 public sealed record Snapshot(
@@ -25,6 +29,8 @@ public sealed record Snapshot(
     public IReadOnlyList<ProcSample>? Processes { get; init; }
     /// <summary>The busiest thread of the process asked for (Sampler.ThreadsOf), in percent of one core. Null when not asked or not known.</summary>
     public double? BusiestThread { get; init; }
+    /// <summary>Like GpuPercent, without the card's separate video parts (recording, streaming, playing video). Null = not read.</summary>
+    public double? GpuDrawPercent { get; init; }
     /// <summary>The fullest graphics card's own memory, in percent. Only read with the graphics card numbers.</summary>
     public double? VramPercent { get; init; }
 

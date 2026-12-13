@@ -34,7 +34,12 @@ public sealed class Pdh : IDisposable
 
     /// <param name="VramUsed">Bytes of each graphics card's own memory in use, by the card's id (LUID); null when not read.</param>
     public sealed record Reading(double? GpuTotal, IReadOnlyDictionary<int, double> GpuByPid, double? DiskActive,
-        IReadOnlyDictionary<(uint high, uint low), double>? VramUsed = null);
+        IReadOnlyDictionary<(uint high, uint low), double>? VramUsed = null)
+    {
+        /// <summary>The same two numbers without the card's separate video parts; null when not read.</summary>
+        public double? GpuDrawTotal { get; init; }
+        public IReadOnlyDictionary<int, double>? GpuDrawByPid { get; init; }
+    }
     public static readonly Reading Skipped = new(null, new Dictionary<int, double>(), null);
 
     public Reading Collect()
@@ -47,8 +52,12 @@ public sealed class Pdh : IDisposable
         _lastAt = at;
         if (++_collections < 2 || since > 15_000) return new(null, empty, null);
 
-        double? gpuTotal = null; IReadOnlyDictionary<int, double> byPid = empty;
-        if (_hasGpu && Read(_gpu) is { } gpuItems) (gpuTotal, byPid) = GpuFromInstances(gpuItems);
+        double? gpuTotal = null, drawTotal = null; IReadOnlyDictionary<int, double> byPid = empty, drawByPid = empty;
+        if (_hasGpu && Read(_gpu) is { } gpuItems) 
+        {
+            (gpuTotal, byPid) = GpuFromInstances(gpuItems);
+            (drawTotal, drawByPid) = GpuFromInstances(gpuItems.Where(i => !IsVideoEngine(i.name)));
+        }
 
         double? disk = null;
         if (_hasDisk && Read(_disk) is { } diskItems)
@@ -57,7 +66,7 @@ public sealed class Pdh : IDisposable
             if (disks.Count > 0) disk = disks.Max(i => Math.Clamp(100 - i.value, 0, 100)); // busiest disk, like Task Manager
         }
         IReadOnlyDictionary<(uint, uint), double>? vram = _hasVram && Read(_vram) is { } vramItems ? VramFromInstances(vramItems) : null;
-        return new(gpuTotal, byPid, disk, vram);
+        return new(gpuTotal, byPid, disk, vram) { GpuDrawTotal = drawTotal, GpuDrawByPid = drawByPid };
     }
 
     /// <summary>Instance names look like "luid_0x00000000_0x0000D1F2_phys_0". Bytes in use per card (all its parts added up).</summary>
@@ -82,6 +91,9 @@ public sealed class Pdh : IDisposable
         return uint.TryParse(parts[0].AsSpan(2), System.Globalization.NumberStyles.HexNumber, null, out var hi)
             && uint.TryParse(parts[1].AsSpan(2), System.Globalization.NumberStyles.HexNumber, null, out var lo) ? (hi, lo) : null;
     }
+
+    /// <summary>The card's video encoder, decoder and the like ("engtype_VideoEncode", "engtype_Video Codec 0"): separate from the part that draws games.</summary>
+    public static bool IsVideoEngine(string name) => name.Contains("_engtype_video", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Instance names look like "pid_1234_luid_0x0_0xD1F2_phys_0_eng_3_engtype_3D".

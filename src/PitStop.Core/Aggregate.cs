@@ -9,13 +9,14 @@ public static class Aggregate
         long elapsed100ns,
         int cores,
         IReadOnlyDictionary<int, double> gpuByPid,
-        Func<ProcSample, string> nameOf)
+        Func<ProcSample, string> nameOf,
+        IReadOnlyDictionary<int, double>? gpuDrawByPid = null)
     {
         var before = new Dictionary<(int, long), ProcSample>(prev.Count);
         foreach (var p in prev) before[(p.Pid, p.CreateTime)] = p;
 
         double seconds = elapsed100ns / 1e7;
-        var groups = new Dictionary<string, (double cpu, long mem, double io, double gpu, int n)>(StringComparer.OrdinalIgnoreCase);
+        var groups = new Dictionary<string, (double cpu, long mem, double io, double gpu, double draw, int n)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var c in curr)
         {
@@ -29,11 +30,14 @@ public static class Aggregate
 
             var name = nameOf(c);
             groups.TryGetValue(name, out var g);
-            groups[name] = (g.cpu + cpu, g.mem + c.PrivateWorkingSet, g.io + io, g.gpu + gpu, g.n + 1);
+            groups[name] = (g.cpu + cpu, g.mem + c.PrivateWorkingSet, g.io + io, g.gpu + gpu, g.draw + (gpuDrawByPid?.GetValueOrDefault(c.Pid) ?? 0), g.n + 1);
         }
 
         return groups
-            .Select(kv => new AppUsage(kv.Key, Math.Min(100, kv.Value.cpu), kv.Value.mem, kv.Value.io, Math.Min(100, kv.Value.gpu), kv.Value.n))
+            .Select(kv => new AppUsage(kv.Key, Math.Min(100, kv.Value.cpu), kv.Value.mem, kv.Value.io, Math.Min(100, kv.Value.gpu), kv.Value.n)
+            {
+                GpuDrawPercent = gpuDrawByPid is null ? null : Math.Min(100, kv.Value.draw),
+            })
             .ToList();
     }
 }

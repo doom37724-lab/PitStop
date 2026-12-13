@@ -57,4 +57,11 @@ public class SamplerTests
         Assert.True(mine.CpuTime100ns > 0);
         Assert.Equal(Process.GetCurrentProcess().ProcessName, Path.GetFileNameWithoutExtension(mine.ExeName), ignoreCase: true);
     }
+
+    [Theory]
+    [InlineData("pid_1_luid_0x0_0x1_phys_0_eng_5_engtype_VideoEncode", true)]
+    [InlineData("pid_1_luid_0x0_0x1_phys_0_eng_5_engtype_Video Codec 0", true)]
+    [InlineData("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", false)]
+    [InlineData("pid_1_luid_0x0_0x1_phys_0_eng_2_engtype_Compute 0", false)]
+    public void Video_parts_of_the_card_are_told_apart(string name, bool video) => Assert.Equal(video, Pdh.IsVideoEngine(name));
 }

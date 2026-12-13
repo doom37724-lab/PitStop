@@ -61,7 +61,7 @@ public interface ICheckupReader
     PowerReading? Power();
     RestartReading? Restart();
     /// <summary>
-    /// Windows' storage list, asked only about these disk numbers (the SSDs). Only asked when no disk that could be a hard disk
+    /// Windows' storage list, asked only about these disk numbers (the disks built into the PC). Not asked when a disk
     /// is resting (see Checkup.WhyNotAskStorageList). Null when Windows didn't answer.
     /// </summary>
     IReadOnlyList<StorageListDisk>? StorageList(IReadOnlyList<int> diskNumbers) => null;
@@ -142,11 +142,11 @@ public static class Checkup
         var monitors = Read("monitors", reader.Monitors); var memory = Read("memory", reader.Memory); var drives = Read("drives", reader.Drives);
         var disks = Read("disks", reader.Disks); var power = Read("power", reader.Power); var restart = Read("restart", reader.Restart);
         var appList = Read("apps", () => { var a = apps(); return a?.ToList(); });
-        // Windows' storage list is asked only after the disks were read, and only when that can't wake a resting hard disk
+        // Windows' storage list is asked only after the disks were read, and only when Windows knows of no disk that's resting
         var storage = Read("storage", () =>
         {
             var why = WhyNotAskStorageList(disks.Result);   // waits for the disks; fails with them
-            return why is null ? (reader.StorageList(disks.Result!.Where(IsSsd).Select(d => d.Number).ToList()), (string?)null)
+            return why is null ? (reader.StorageList(disks.Result!.Where(InStorageList).Select(d => d.Number).ToList()), (string?)null)
                 : ((IReadOnlyList<StorageListDisk>?)null, why);
         });
         Task[] all = [monitors, memory, drives, disks, power, restart, appList, storage];
@@ -457,38 +457,37 @@ public static class Checkup
     static string DiskName(DiskReading d) =>
         (string.IsNullOrWhiteSpace(d.Model) ? $"Disk {d.Number}" : d.Model.Trim()) + (d.Letters.Count > 0 ? $" ({string.Join(", ", d.Letters)})" : " (no drive letter)");
 
-    /// <summary>A disk PitStop counts as an SSD: Windows says it doesn't spin, or it's NVMe. Only these are asked about their health.</summary>
+    /// <summary>A disk PitStop counts as an SSD: Windows says it doesn't spin, or it's NVMe. Only these are asked directly about their health.</summary>
     public static bool IsSsd(DiskReading d) => d.SeekPenalty == false || d.Bus == StorageBus.Nvme;
 
     /// <summary>
+    /// Disks whose health may be taken from Windows' storage list: SSDs and hard disks built into the PC. Not USB drives, storage pools,
+    /// RAID sets or virtual disks: there the list would speak for something other than the one disk PitStop shows.
+    /// </summary>
+    public static bool InStorageList(DiskReading d) => !d.Removable && d.Resting != true
+        && d.Bus is (StorageBus.Nvme or StorageBus.Sata or StorageBus.Ata or StorageBus.Atapi or StorageBus.Sas or StorageBus.Scsi);
+
+    /// <summary>
     /// Why Windows' storage list isn't asked this time, or null when it may be. Microsoft's documentation doesn't say whether reading
-    /// that list sends commands to every disk, and Windows doesn't always know when a hard disk has spun itself down, so it's only read
-    /// on a PC where every disk PitStop can see is an SSD, none sits in a storage pool or RAID set (whose disks PitStop can't see one by one),
-    /// no disk number is missing in between, and no disk was resting. Hard disks are left as they are.
+    /// that list can wake a hard disk that went to sleep by itself. The owner chose to ask anyway, because knowing that a drive is failing
+    /// is worth a moment of spinning up. When Windows knows a disk is resting, the list isn't asked at all.
     /// </summary>
     public static string? WhyNotAskStorageList(IReadOnlyList<DiskReading>? disks)
     {
         if (disks is null || disks.Count == 0) return "Windows didn't list your disks";
-        if (!disks.Any(IsSsd)) return "there's no SSD to ask about";
-        if (disks.Any(d => !IsSsd(d))) return "this PC has a disk that may be a hard disk, and asking Windows' storage list might wake it";
-        if (disks.Any(d => d.Bus is StorageBus.Spaces or StorageBus.Raid)) return "some disks are in a storage pool or RAID set PitStop can't see into, and asking Windows' storage list might wake one";
-        var numbers = disks.Select(d => d.Number).Distinct().Order().ToList();
-        if (numbers[0] != 0 || numbers[^1] != numbers.Count - 1) return "PitStop couldn't see every disk, and asking Windows' storage list might wake one it couldn't see";
         if (disks.Any(d => d.Resting == true)) return "a drive was resting, and asking Windows' storage list might wake it";
+        if (!disks.Any(InStorageList)) return "there's no disk to ask Windows' storage list about";
         return null;
     }
 
     /// <summary>Windows' storage list's answer for one disk: 0 no problem, 1 warning, 2 unhealthy, or null when it has none PitStop can use.</summary>
     public static int? ListHealthFor(DiskReading d, IReadOnlyList<StorageListDisk>? list)
     {
-        if (list is null || d.Resting == true) return null;
+        if (list is null || !InStorageList(d)) return null;
         var key = d.Number.ToString(Inv);
         var match = list.Where(x => x.DeviceId?.Trim() == key).ToList();
         if (match.Count != 1) return null;                      // missing, or two answers for one disk: use neither
-        var m = match[0];
-        if (m.MediaType == 3) return null;                     // the list calls it a hard disk: hard disks are left as they are
-        if (!IsSsd(d)) return null;                             // only SSDs are asked about
-        return m.Health is 0 or 1 or 2 ? m.Health : null;      // 5 = the list doesn't know either
+        return match[0].Health is 0 or 1 or 2 ? match[0].Health : null;      // 5 = the list doesn't know either
     }
 
     /// <summary>Where a disk's health answer came from, in words. When the two places disagree, it says so.</summary>
@@ -512,7 +511,7 @@ public static class Checkup
     {
         const string id = "health";
         const string goodWhy = "A Good here doesn't promise a drive is fine: drives can also fail without any warning, so keep a backup of what matters.";
-        const string unknownWhy = "PitStop only asks SSDs about their health, because asking a hard disk can wake it up when it's resting. "
+        const string unknownWhy = "PitStop doesn't ask when Windows says a drive is resting, because that could wake it. "
             + "USB drives, and drives behind RAID or a drive pool, don't report it to normal programs, and PitStop doesn't use admin rights to ask.";
         const string backUp = "Back up what matters on it first (photos, documents, game saves), to another drive or online. Then think about replacing it. PitStop doesn't test or repair drives.";
         if (disks is null || disks.Count == 0)
@@ -534,8 +533,8 @@ public static class Checkup
                 case 0: good++; details.Add($"{name}: no problem reported ({source})."); break;
                 default:
                     var why = d.HealthNote ?? (d.Resting == true ? "it was resting, and PitStop doesn't wake drives to ask" : "Windows didn't say");
-                    if (IsSsd(d) && d.Resting != true && storage.list is null && storage.note is not null) why += ", and " + storage.note;
-                    else if (IsSsd(d) && d.Resting != true && storage.list is not null) why += ", and Windows' storage list had no answer for it";
+                    if (InStorageList(d) && storage.list is null && storage.note is not null) why += ", and " + storage.note;
+                    else if (InStorageList(d) && storage.list is not null) why += ", and Windows' storage list had no answer for it";
                     details.Add($"{name}: can't tell, {why}.");
                     break;
             }

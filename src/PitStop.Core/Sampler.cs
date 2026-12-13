@@ -33,15 +33,15 @@ public sealed class Sampler : IDisposable
         var pdh = full ? _pdh.Collect() : Pdh.Skipped;
 
         long elapsed100ns = _prevTicks == 0 ? 0 : (long)((now - _prevTicks) * (1e7 / Stopwatch.Frequency));
-        var apps = Aggregate.ByApp(_prev, procs, elapsed100ns, Environment.ProcessorCount, pdh.GpuByPid, _names.NameOf);
+        var apps = Aggregate.ByApp(_prev, procs, elapsed100ns, Environment.ProcessorCount, pdh.GpuByPid, _names.NameOf, pdh.GpuDrawByPid);
 
         _names.Prune(procs);
         _prev = procs;
         _prevTicks = now;
-        double? vram = full && WantVram ? VideoMemory.FullestPercent(pdh.VramUsed, VideoMemory.Totals()) : null;
+        double? vram = full && WantVram ? VideoMemory.FullestPercent(pdh.VramUsed, VideoMemory.Totals(pdh.VramUsed?.Keys)) : null;
         return new Snapshot(cpu, mem?.used, mem?.total, pdh.DiskActive, pdh.GpuTotal, apps, DateTime.Now)
         {
-            Processes = procs, BusiestThread = busiest, VramPercent = vram,
+            Processes = procs, BusiestThread = busiest, VramPercent = vram, GpuDrawPercent = pdh.GpuDrawTotal,
         };
     }
 

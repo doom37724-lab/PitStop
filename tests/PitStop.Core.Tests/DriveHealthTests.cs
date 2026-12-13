@@ -28,29 +28,23 @@ public class DriveHealthTests
     // ---------- when the list may be asked ----------
 
     [Fact]
-    public void The_list_is_asked_only_when_every_disk_is_an_awake_ssd()
+    public void The_list_is_asked_about_ssds_and_hard_disks_when_none_is_resting()
     {
         Assert.Null(Checkup.WhyNotAskStorageList([Nvme()]));
-        Assert.Null(Checkup.WhyNotAskStorageList([Nvme(0), Disk(1, "D:", StorageBus.Sata, false)]));
-        // a hard disk anywhere: Windows doesn't always know when it spun itself down, so the list isn't asked at all
-        Assert.Contains("hard disk", Checkup.WhyNotAskStorageList([Nvme(), HardDisk()]));
-        // a disk PitStop couldn't see (a missing number in between, or a storage pool or RAID set) might be a hard disk
-        Assert.Contains("couldn't see every disk", Checkup.WhyNotAskStorageList([Nvme(0), Nvme(2)]));
-        Assert.Contains("couldn't see every disk", Checkup.WhyNotAskStorageList([Nvme(1)]));
-        Assert.Contains("storage pool", Checkup.WhyNotAskStorageList([Nvme(0), Disk(1, "E:", StorageBus.Spaces, false)]));
-        Assert.Contains("storage pool", Checkup.WhyNotAskStorageList([Nvme(0), Disk(1, "E:", StorageBus.Raid, false)]));
+        Assert.Null(Checkup.WhyNotAskStorageList([Nvme(), HardDisk()]));
+        Assert.Null(Checkup.WhyNotAskStorageList([HardDisk(0)]));
+        Assert.Null(Checkup.WhyNotAskStorageList([Nvme(), HardDisk(resting: null)]));   // Windows didn't say: the owner chose to ask
+        Assert.Null(Checkup.WhyNotAskStorageList([Nvme(0), Nvme(2)]));                  // a number in between is missing: a drive was unplugged
+        Assert.Null(Checkup.WhyNotAskStorageList([Nvme(0), Disk(1, "E:", StorageBus.Usb, null)]));
     }
 
     [Fact]
-    public void A_resting_disk_or_a_hard_disk_in_an_unknown_state_means_the_list_is_not_asked()
+    public void The_list_is_not_asked_when_a_disk_is_resting_or_none_fits()
     {
-        Assert.Contains("might wake it", Checkup.WhyNotAskStorageList([Nvme(), HardDisk(resting: true)]));
-        Assert.Contains("might wake it", Checkup.WhyNotAskStorageList([Nvme(), HardDisk(resting: null)]));
-        Assert.Contains("resting", Checkup.WhyNotAskStorageList([Nvme(0), Disk(1, "D:", StorageBus.Sata, false, resting: true)]));
-        // a disk that didn't say what kind it is might be a hard disk too
-        Assert.NotNull(Checkup.WhyNotAskStorageList([Nvme(), Disk(2, "E:", StorageBus.Sata, null, resting: null)]));
-        // only hard disks: nothing to ask, they're left as they are
-        Assert.Contains("no SSD", Checkup.WhyNotAskStorageList([HardDisk()]));
+        Assert.Contains("resting", Checkup.WhyNotAskStorageList([Nvme(), HardDisk(resting: true)]));
+        Assert.Contains("resting", Checkup.WhyNotAskStorageList([Nvme(0), Disk(1, "E:", StorageBus.Usb, true, resting: true)]));
+        Assert.NotNull(Checkup.WhyNotAskStorageList([Disk(0, "E:", StorageBus.Usb, null)]));
+        Assert.NotNull(Checkup.WhyNotAskStorageList([Disk(0, "E:", StorageBus.Spaces, false), Disk(1, "F:", StorageBus.Raid, false)]));
         Assert.NotNull(Checkup.WhyNotAskStorageList([]));
         Assert.NotNull(Checkup.WhyNotAskStorageList(null));
     }
@@ -110,17 +104,29 @@ public class DriveHealthTests
     // ---------- trying to make it pick wrong ----------
 
     [Fact]
-    public void A_hard_disk_is_never_judged_from_the_list_even_if_the_list_says_unhealthy()
+    public void A_hard_disk_gets_its_answer_from_the_list()
     {
-        var r = Checkup.Health([Nvme(predict: false), HardDisk()], List(Listed(0, 0), Listed(1, 2, media: 3)));
-        Assert.Equal(Verdict.Good, r.Verdict);
+        var good = Checkup.Health([Nvme(), HardDisk()], List(Listed(0, 0), Listed(1, 0, media: 3)));
+        Assert.Equal(Verdict.Good, good.Verdict);
+        Assert.Contains("no problem", good.Details[1]);
+        Assert.DoesNotContain("couldn't tell", good.Found);
+        Calm(good);
+        var bad = Checkup.Health([Nvme(predict: false), HardDisk()], List(Listed(0, 0), Listed(1, 2, media: 3)));
+        Assert.Equal(Verdict.WorthALook, bad.Verdict);
+        Assert.Contains("D:", bad.Found);
+        Calm(bad);
+        Assert.Equal(1, Checkup.ListHealthFor(Disk(2, "E:", StorageBus.Sata, null), [Listed(2, 1, media: 0)]));
+    }
+
+    [Theory]
+    [InlineData(StorageBus.Usb)] [InlineData(StorageBus.Spaces)] [InlineData(StorageBus.Raid)] [InlineData(StorageBus.IScsi)] [InlineData(StorageBus.Unknown)]
+    public void Disks_the_list_may_not_speak_for_are_never_judged_from_it(StorageBus bus)
+    {
+        var d = Disk(1, "E:", bus, false);
+        Assert.Null(Checkup.ListHealthFor(d, [Listed(1, 2)]));
+        var r = Checkup.Health([Nvme(), d], List(Listed(0, 0), Listed(1, 0)));
         Assert.Contains("can't tell", r.Details[1]);
-        // and a disk Windows calls an SSD isn't trusted from the list if the list calls it a hard disk
-        Assert.Null(Checkup.ListHealthFor(Nvme(), [Listed(0, 2, media: 3)]));
-        // a disk that didn't say what kind it is is never judged from the list, even if the list calls it an SSD
-        var unsure = Disk(2, "E:", StorageBus.Sata, null);
-        Assert.Null(Checkup.ListHealthFor(unsure, [Listed(2, 1, media: 4)]));
-        Assert.Null(Checkup.ListHealthFor(unsure, [Listed(2, 1, media: 0)]));
+        Calm(r);
     }
 
     [Fact]
@@ -180,15 +186,13 @@ public class DriveHealthTests
         Checkup.Run(pc, () => [], TimeSpan.FromMilliseconds(ms), log).Single(x => x.Id == "health");
 
     [Fact]
-    public void The_checkup_asks_the_list_only_about_ssds()
+    public void The_checkup_asks_the_list_about_the_disks_built_into_the_pc()
     {
-        var pc = new MadeUpPc { OnDisks = () => [Nvme(0), Disk(1, "F:", StorageBus.Sata, false)] };
+        var pc = new MadeUpPc { OnDisks = () => [Nvme(0), HardDisk(1), Disk(2, "F:", StorageBus.Usb, null)], OnList = _ => [Listed(0, 0), Listed(1, 0, 3)] };
         var r = HealthOf(pc);
         Assert.Equal(Verdict.Good, r.Verdict);
         Assert.Equal([0, 1], pc.AskedFor);
-        var withHardDisk = new MadeUpPc { OnDisks = () => [Nvme(0), HardDisk(1)] };
-        HealthOf(withHardDisk);
-        Assert.Equal(0, withHardDisk.ListReads);
+        Assert.Equal(1, pc.ListReads);
     }
 
     [Fact]

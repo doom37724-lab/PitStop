@@ -342,7 +342,7 @@ public class CheckupTests
         Assert.Equal(Verdict.CantTell, none.Verdict);
         Assert.Equal(Verdict.CantTell, Checkup.Health(null).Verdict);
         Assert.DoesNotContain("doesn't promise", none.Why);   // it isn't the good answer's wording
-        Assert.Contains("SSDs", none.Why);
+        Assert.Contains("resting", none.Why);
         Calm(none);
         // one known good and one unknown: good, and it says what it couldn't tell
         var mixed = Checkup.Health([Disk(0, "C:", StorageBus.Nvme, false), resting]);

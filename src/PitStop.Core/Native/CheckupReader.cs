@@ -205,11 +205,11 @@ public sealed class CheckupReader : ICheckupReader
             bool? resting = GetDevicePowerState(h, out var on) ? !on : null;
             bool? seek = resting == true ? null : Property(h, 7 /* StorageDeviceSeekPenaltyProperty */, 12) is { Length: >= 9 } sp ? sp[8] != 0 : null;
             bool? predict = null; string? note = null;
-            // Only SSDs are asked about their health. Asking a hard disk sends it a command that can spin it up when its own timer
+            // Only SSDs are asked directly about their health (Windows' storage list covers the rest, see StorageList). Asking a hard disk sends it a command that can spin it up when its own timer
             // has put it to sleep, and Windows doesn't always know when it has (only the disk could say, and asking needs admin rights).
             bool ssd = seek == false || desc?.bus == StorageBus.Nvme;
             if (resting == true) note = "it was resting, and PitStop doesn't wake drives to ask";
-            else if (!ssd) note = seek == true ? "it's a hard disk, and PitStop doesn't ask those so a resting one isn't woken" : "Windows didn't say what kind of disk it is, so PitStop didn't ask it";
+            else if (!ssd) note = seek == true ? "it's a hard disk, and PitStop doesn't ask those directly" : "Windows didn't say what kind of disk it is, so PitStop didn't ask it directly";
             else
             {
                 var pf = new byte[4 + 512];
@@ -222,7 +222,7 @@ public sealed class CheckupReader : ICheckupReader
         return list;
     }
 
-    // ---------- Windows' storage list (health for SSDs that don't answer the direct question) ----------
+    // ---------- Windows' storage list (health for disks that can't be asked directly, or don't answer) ----------
 
     /// <summary>
     /// Reads HealthStatus and MediaType from MSFT_PhysicalDisk in root\Microsoft\Windows\Storage, only for the given disk numbers.

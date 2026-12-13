@@ -122,6 +122,51 @@ public class GameReportTests
     }
 
     [Fact]
+    public void Recording_or_streaming_on_the_cards_video_part_is_not_blamed()
+    {
+        var r = Played(p => p.Apps = [new("Made Up Recorder", 3, 1 << 30, 0, 40, 1) { GpuDrawPercent = 4 }]);
+        Assert.NotEqual("otherApp", r.Answer);
+        Assert.DoesNotContain(r.Numbers, n => n.Contains("Made Up Recorder"));
+        // really drawing a lot next to the game still counts
+        Assert.Equal("otherApp", Played(p => p.Apps = [new("Made Up Recorder", 3, 1 << 30, 0, 40, 1) { GpuDrawPercent = 35 }]).Answer);
+    }
+
+    [Theory]
+    [InlineData("Windows Security (antivirus)")] [InlineData("Windows services")] [InlineData("Windows (System)")] [InlineData("Windows (memory compression)")] [InlineData("Windows Explorer")]
+    public void Nobody_is_told_to_close_a_part_of_windows(string name)
+    {
+        var r = Played(p => p.Apps = [new(name, 45, 1, 0, 0, 1)]);
+        Assert.Equal("otherApp", r.Answer);
+        Assert.Contains("Leave it on", r.Explain);
+        Assert.DoesNotContain("Closing", r.Explain);
+        Assert.DoesNotContain("Game mode", r.Explain);
+    }
+
+    [Theory]
+    [InlineData("AMD Radeon RX 7800 XT", true)] [InlineData("AMD Radeon VII", true)] [InlineData("AMD Radeon PRO W7800", true)] [InlineData("Radeon RX 580 Series", true)]
+    [InlineData("AMD Radeon(TM) Graphics", false)] [InlineData("AMD Radeon 780M Graphics", false)] [InlineData("AMD Radeon(TM) 780M", false)]
+    [InlineData("AMD Radeon RX Vega 11 Graphics", false)] [InlineData("AMD Custom GPU 0405", false)] [InlineData("", false)]
+    public void Amd_graphics_built_into_the_processor_are_told_apart_by_name(string name, bool separate) =>
+        Assert.Equal(separate, PitStop.Core.Native.VideoMemory.IsSeparateAmdCard(name));
+
+    [Fact]
+    public void A_reports_file_that_is_busy_is_never_overwritten()
+    {
+        var d = Path.Combine(Path.GetTempPath(), "PitStopBusyReports-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var s = new GameReports(d);
+            s.Add(new GameReport { Id = "a1", Game = "One", Headline = "h", Explain = "e" });
+            using (new FileStream(Path.Combine(d, "game-reports.json"), FileMode.Open, FileAccess.Read, FileShare.Delete))
+                Assert.ThrowsAny<IOException>(() => s.Add(new GameReport { Id = "b2", Game = "Two", Headline = "h", Explain = "e" }));
+            Assert.Equal("a1", Assert.Single(s.Load()).Id);
+            s.Add(new GameReport { Id = "b2", Game = "Two", Headline = "h", Explain = "e" });
+            Assert.Equal(2, s.Load().Count);
+        }
+        finally { Directory.Delete(d, true); }
+    }
+
+    [Fact]
     public void A_short_hog_is_not_blamed()
     {
         var p = Start();

@@ -161,7 +161,7 @@ public sealed class GameWatch
         foreach (var a in t.Apps)
         {
             if (string.Equals(a.Name, f.Name, StringComparison.OrdinalIgnoreCase) || IsPartOfShowingTheGame(a.Name)) continue;
-            if (a.CpuPercent < OtherApp && a.GpuPercent < OtherApp) continue;
+            if (a.CpuPercent < OtherApp && (a.GpuDrawPercent ?? a.GpuPercent) < OtherApp) continue;   // recording or playing video uses a separate part of the card
             var n = Clean(a.Name);
             if (!se.Others.ContainsKey(n) && se.Others.Count >= MaxOtherApps) continue;
             se.Others[n] = se.Others.GetValueOrDefault(n) + secs;
@@ -171,6 +171,9 @@ public sealed class GameWatch
 
     /// <summary>Windows' own desktop drawing works to show the game; PitStop itself is tiny. Neither counts as another app.</summary>
     static bool IsPartOfShowingTheGame(string name) => name is "Windows (desktop drawing)" or "PitStop" or "System Idle Process";
+
+    /// <summary>The names PitStop gives to Windows' own parts (see AppNames). Never suggest closing these.</summary>
+    static bool IsWindows(string name) => name.StartsWith("Windows (", StringComparison.Ordinal) || name is "Windows services" or "Windows Explorer" or "Windows Security (antivirus)";
 
     /// <summary>Names come from the game's own file: cut to 64 letters, no line breaks or control characters.</summary>
     public static string Clean(string? s)
@@ -229,7 +232,9 @@ public sealed class GameWatch
         else if (other.Key is not null && other.Value >= p * ShareOther)
         {
             answer = "otherApp"; head = $"{other.Key} was using a lot of your PC for {Mins(other.Value)} while you played.";
-            why = "It took processor or graphics card time the game could have used. Closing it before you play, or PitStop's Game mode, frees that up.";
+            why = IsWindows(other.Key)
+                ? "This is part of Windows doing its own work, like updates or a virus scan. Leave it on: it usually finishes by itself. Waiting until it's done before you play can help."
+                : "It took processor or graphics card time the game could have used. Closing it before you play, or PitStop's Game mode, frees that up.";
         }
         else if (coreKnown && s.Core.High >= s.Core.Known * ShareCore && !gpuMaxed && !(cpuKnown && s.Cpu.High >= s.Cpu.Known * ShareCpu))
         {
@@ -297,7 +302,8 @@ public sealed class GameReports(string folder)
         lock (Lock) return Read();
     }
 
-    List<GameReport> Read()
+    /// <param name="toWrite">True when the list will be written back: then a file that can't be opened right now is an error, not an empty list, so older reports aren't lost.</param>
+    List<GameReport> Read(bool toWrite = false)
     {
         try
         {
@@ -307,7 +313,7 @@ public sealed class GameReports(string folder)
             var f = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(FilePath));
             return (f?.Reports ?? []).Where(Sane).Take(Keep).Select(Tidy).ToList();
         }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
+        catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException || (!toWrite && e is (IOException or UnauthorizedAccessException)))
         {
             return [];
         }
@@ -339,7 +345,12 @@ public sealed class GameReports(string folder)
     {
         lock (Lock)
         {
-            var list = Read();
+            List<GameReport> list;
+            for (int tries = 1; ; tries++)   // a backup or sync program may have the file open for a moment
+            {
+                try { list = Read(toWrite: true); break; }
+                catch (Exception e) when (tries < 4 && e is (IOException or UnauthorizedAccessException)) { Thread.Sleep(100); }
+            }
             list.Insert(0, Tidy(r));
             Write(list.Take(Keep).ToList());
         }
@@ -421,7 +432,7 @@ public sealed class GameFollower(Func<int, string?> pathOf, Func<DateTime, DateT
         var running = s.Processes is { } list ? list.Select(p => (p.Pid, p.CreateTime)).ToHashSet() : null;
         // the busiest part is only measured for the game that was in front last time; a reading for any other process is dropped
         double? busiest = fg is not null && (fg.Pid, fg.CreateTime) == GameInFront ? s.BusiestThread : null;
-        var done = _watch.Feed(new GameTick(utc, fg, running, s.CpuPercent, s.GpuPercent, s.MemPercent, s.VramPercent, busiest, s.Apps));
+        var done = _watch.Feed(new GameTick(utc, fg, running, s.CpuPercent, s.GpuDrawPercent ?? s.GpuPercent, s.MemPercent, s.VramPercent, busiest, s.Apps));
         GameInFront = GameWatch.IsGame(fg) ? (fg!.Pid, fg.CreateTime) : default;
         return done;
     }
