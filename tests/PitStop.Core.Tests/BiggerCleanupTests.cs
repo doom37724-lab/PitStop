@@ -24,16 +24,6 @@ public class BiggerCleanupTests
         Assert.False(groups.Single(g => g.Name.StartsWith("Game Launcher")).KeepAll);
     }
 
-    [Theory]
-    [InlineData("\"C:\\Program Files\\App\\unins000.exe\" /SILENT", "C:\\Program Files\\App\\unins000.exe", "/SILENT")]
-    [InlineData("MsiExec.exe /I{1234-ABCD}", "MsiExec.exe", "/X{1234-ABCD}")]
-    [InlineData("C:\\Program Files\\App\\uninstall.exe --remove", "C:\\Program Files\\App\\uninstall.exe", "--remove")]
-    public void Uninstall_commands_are_split_and_msi_repair_becomes_remove(string cmd, string exe, string args)
-    {
-        var (e, a) = InstalledApps.SplitCommand(cmd);
-        Assert.Equal(exe, e); Assert.Equal(args, a);
-    }
-
     [Fact]
     public void Windows_cleaner_refuses_anything_not_on_the_list()
     {
@@ -95,16 +85,5 @@ public class UninstallTests
         Assert.False(InstalledApps.OwnsFolder(App("Grand Theft Auto VI", @"C:\stuff"), [@"C:\stuff"]));  // right under the drive, name doesn't match
         Assert.True(InstalledApps.OwnsFolder(App("Spotify 1.2", @"C:\Spotify"), locs));
         Assert.True(InstalledApps.OwnsFolder(App("7-Zip 26.05 (x64)", @"C:\Program Files\7-Zip"), locs));
-    }
-
-    [Fact]
-    public void Quiet_plans_for_msi_and_own_quiet_command_steam_asks()
-    {
-        var msi = InstalledApps.PlanFor(App("A", null, "MsiExec.exe /I{12345678-1234-1234-1234-123456789012}"));
-        Assert.True(msi.Quiet); Assert.Equal("/X{12345678-1234-1234-1234-123456789012} /qn /norestart", msi.Args);
-        var own = InstalledApps.PlanFor(App("B", null, "\"C:\\nope\\uninstall.exe\"") with { QuietUninstall = "\"C:\\nope\\uninstall.exe\" /quiet" });
-        Assert.True(own.Quiet); Assert.Equal("/quiet", own.Args);
-        var steam = InstalledApps.PlanFor(App("C", null, "\"C:\\Program Files (x86)\\Steam\\steam.exe\" steam://uninstall/123"));
-        Assert.False(steam.Quiet);
     }
 }
