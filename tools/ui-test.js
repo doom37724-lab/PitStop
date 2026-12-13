@@ -135,6 +135,12 @@
     await go("settings");
     await until(() => el("seWarn"), 10000, "settings");
     await shot("15-settings");
+    // the report is only looked at: pressing Copy would replace what's on the owner's clipboard
+    el("seReport").click();
+    await until(() => !el("report").hidden && el("rpText").value.length > 40, 20000, "test report");
+    await shot("16-test-report");
+    log("report:\n" + el("rpText").value);
+    el("rpClose").click();
     log("ALL STEPS OK");
   } catch (e) {
     log("FAIL: " + e.message);
