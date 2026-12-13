@@ -45,7 +45,8 @@ function Reset { if (Test-Path "$app\unins000.exe") { Uninstall }; foreach ($d i
 $questions = @("Are you sure you want to completely remove", "Yes", "successfully removed", "OK")
 
 try {
-  New-Item -ItemType Directory -Force "$work\new", "$work\old" | Out-Null
+  New-Item -ItemType Directory -Force "$work\new", "$work\old", "$work\temp" | Out-Null
+  $env:TEMP = "$work\temp"; $env:TMP = "$work\temp" # the uninstaller's own working copies get tidied up too
   Set-Content "$work\new\PitStop.exe" "stand-in, new"
   Set-Content "$work\old\PitStop.exe" "stand-in, old"; Set-Content "$work\old\only-in-old.dll" "x"
   Build $Script "new" "new"
