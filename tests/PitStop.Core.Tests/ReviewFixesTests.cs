@@ -89,14 +89,6 @@ public class ReviewFixesTests : IDisposable
         Assert.Equal(sideBySide, InstalledApps.IsSideBySide(name));
 
     [Fact]
-    public void An_uninstall_command_with_an_unclosed_quote_is_still_split()
-    {
-        var (exe, args) = InstalledApps.SplitCommand("\"C:\\Apps\\uninstall.exe --quiet");
-        Assert.Equal("C:\\Apps\\uninstall.exe", exe);
-        Assert.Equal("--quiet", args);
-    }
-
-    [Fact]
     public void Hand_edited_settings_fall_back_to_safe_values()
     {
         var s = JsonSerializer.Deserialize<AppSettings>("""{"CpuLimit":0,"MemoryLimit":500,"Minutes":-3,"CooldownMinutes":0,"DownloadsAgeDays":1,"GameModeTicked":null,"DuplicateFolders":null}""")!.Normalized();

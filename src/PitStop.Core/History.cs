@@ -21,6 +21,9 @@ public sealed record Change
     public ChangeState State { get; init; } = ChangeState.InProgress;
     public string? Note { get; init; }
     public DateTime? UndoneAt { get; init; }
+    /// <summary>A short status shown instead of the normal one, like "Uninstaller opened". Plain text, not a new
+    /// <see cref="ChangeState"/>: an older PitStop can't read a history with a state it doesn't know.</summary>
+    public string? Label { get; init; }
 
     public bool CanUndo => State is ChangeState.Done or ChangeState.PartlyDone or ChangeState.InProgress;
 }
@@ -65,9 +68,10 @@ public sealed class History
         return c;
     }
 
-    /// <summary>Say how the change went. Data can be replaced with what really happened (e.g. only the files that moved).</summary>
-    public Change Finish(string id, ChangeState state, string? note = null, object? data = null) =>
-        Update(id, c => c with { State = state, Note = note, Data = data is null ? c.Data : JsonSerializer.Serialize(data) });
+    /// <summary>Say how the change went. Data can be replaced with what really happened (e.g. only the files that moved).
+    /// The title can be replaced too, for changes where only the end shows what really happened.</summary>
+    public Change Finish(string id, ChangeState state, string? note = null, object? data = null, string? label = null, string? title = null) =>
+        Update(id, c => c with { State = state, Note = note, Data = data is null ? c.Data : JsonSerializer.Serialize(data), Label = label ?? c.Label, Title = title ?? c.Title });
 
     public (bool ok, string note) Undo(string id)
     {
@@ -79,7 +83,7 @@ public sealed class History
         (bool ok, string note) r;
         try { r = u.Undo(c); }
         catch (Exception ex) { r = (false, "Undo failed: " + ex.Message); }
-        Update(id, x => r.ok ? x with { State = ChangeState.Undone, Note = r.note, UndoneAt = DateTime.Now } : x with { Note = r.note });
+        Update(id, x => r.ok ? x with { State = ChangeState.Undone, Note = r.note, UndoneAt = DateTime.Now, Label = null } : x with { Note = r.note });
         return r;
     }
 

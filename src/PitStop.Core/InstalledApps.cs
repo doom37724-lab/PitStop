@@ -1,7 +1,12 @@
+using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+
+[assembly: InternalsVisibleTo("PitStop.Core.Tests")]
 
 namespace PitStop.Core;
 
@@ -12,10 +17,22 @@ public sealed record InstalledApp(string Id, string Name, string? Publisher, str
     public string? QuietUninstall { get; init; }
     /// <summary>The folder the app is installed in, when PitStop can tell (null when it can't).</summary>
     public string? Location { get; init; }
+    /// <summary>An all-users entry that normal programs are allowed to change, so it can't be trusted with admin rights.</summary>
+    public bool EntryChangeable { get; init; }
 }
 
 /// <summary>How PitStop will remove an app: quietly (no clicking), or by opening its normal uninstaller when it can't be done quietly.</summary>
-public sealed record UninstallPlan(string Exe, string Args, bool Quiet, string How);
+public sealed record UninstallPlan(string Exe, string Args, bool Quiet, string How)
+{
+    /// <summary>Why PitStop won't run this one, in plain words. Null when it can.</summary>
+    public string? Refusal { get; init; }
+    /// <summary>PitStop asks Windows to start it as admin. Never for an app installed only for one person.</summary>
+    public bool Admin { get; init; }
+    /// <summary>Steam or Epic does the removing, so watching the program says nothing about the uninstall.</summary>
+    public bool ByLauncher { get; init; }
+    /// <summary>Installed for everyone, but normal programs could have swapped its uninstaller.</summary>
+    public bool Changeable { get; init; }
+}
 
 public sealed record UninstallResult(Change Change, bool Ok, bool Removed, string Note);
 
@@ -30,7 +47,28 @@ public sealed partial class InstalledApps(History history) : IUndoer
     public const string ChangeKind = "uninstall";
     public string Kind => ChangeKind;
 
-    static readonly (RegistryKey root, string path, bool perUser)[] Places =
+    public const string Removed = "Removed", Opened = "Uninstaller opened", NotFinished = "Not finished";
+
+    /// <summary>How long to wait for uninstallers. "Grace" is how long after the last of its programs ended the app may still be listed.</summary>
+    internal sealed record Waits(TimeSpan QuietGrace, TimeSpan OpenLimit, TimeSpan OpenGrace, TimeSpan LauncherLimit, TimeSpan Poll);
+
+    // these can be swapped so the tests never touch the real list of apps or start anything as admin
+    internal (RegistryKey root, string path, bool perUser)[] Places { get; init; } = WindowsPlaces;
+    internal Func<ProcessStartInfo, Process?> Start { get; init; } = Process.Start;
+    internal Func<bool> RunningAsAdmin { get; init; } = () => Environment.IsPrivilegedProcess;
+    internal Func<Launchers> FindLaunchers { get; init; } = Launchers.OnThisPc;
+    internal Waits Wait { get; init; } = new(TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(30), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(2));
+
+    /// <summary>The background watch changed a History entry (an opened uninstaller finished, for example). Comes from another thread.</summary>
+    public event Action<Change>? Updated;
+
+    /// <summary>The commands as the owner last saw them listed: if one changes between looking and confirming, nothing is run.</summary>
+    readonly ConcurrentDictionary<string, (string? uninstall, string? quiet)> _shown = new();
+    /// <summary>Apps being removed or watched right now, each with the newest attempt.</summary>
+    readonly ConcurrentDictionary<string, object> _active = new();
+    readonly object _finish = new();
+
+    static readonly (RegistryKey root, string path, bool perUser)[] WindowsPlaces =
     [
         (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", false),
         (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", false),
@@ -51,34 +89,23 @@ public sealed partial class InstalledApps(History history) : IUndoer
 
     public List<InstalledApp> List()
     {
+        var list = ReadList();
+        foreach (var a in list) _shown[a.Id] = (a.Uninstall, a.QuietUninstall);
+        return list;
+    }
+
+    static string IdStart(string path, bool perUser) => $"{(perUser ? "HKCU" : "HKLM")}\\{path}\\";
+
+    List<InstalledApp> ReadList()
+    {
         var list = new List<InstalledApp>();
+        var launchers = FindLaunchers();
         foreach (var (root, path, perUser) in Places)
         {
             using var key = root.OpenSubKey(path);
             if (key is null) continue;
             foreach (var sub in key.GetSubKeyNames())
-            {
-                try
-                {
-                    using var k = key.OpenSubKey(sub);
-                    if (k?.GetValue("DisplayName") is not string name || string.IsNullOrWhiteSpace(name)) continue;
-                    if (k.GetValue("SystemComponent") is int sc && sc == 1) continue;          // hidden from Settings → Apps too
-                    if (k.GetValue("ParentKeyName") is string) continue;                       // an update/part of another app
-                    if (k.GetValue("ReleaseType") is string rt && rt.Contains("Update", StringComparison.OrdinalIgnoreCase)) continue;
-                    var uninstall = k.GetValue("UninstallString") as string;
-                    if (string.IsNullOrWhiteSpace(uninstall)) continue;
-                    long? bytes = k.GetValue("EstimatedSize") is int kb && kb > 0 ? kb * 1024L : null;
-                    DateTime? installed = k.GetValue("InstallDate") is string d && DateTime.TryParseExact(d.Trim(), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt) ? dt : null;
-                    var id = $"{(perUser ? "HKCU" : "HKLM")}\\{path}\\{sub}";
-                    list.Add(new(id, name.Trim(), (k.GetValue("Publisher") as string)?.Trim(), (k.GetValue("DisplayVersion") as string)?.Trim(),
-                        installed, bytes, uninstall, perUser, GroupName(name))
-                    {
-                        QuietUninstall = k.GetValue("QuietUninstallString") as string,
-                        Location = FindLocation(k.GetValue("InstallLocation") as string, uninstall, k.GetValue("DisplayIcon") as string),
-                    });
-                }
-                catch { }
-            }
+                if (ReadEntry(key, sub, IdStart(path, perUser) + sub, perUser, launchers) is { } app) list.Add(app);
         }
         // the 32-bit and 64-bit lists can mention the same app twice under the same key name
         list = list.DistinctBy(a => (a.Name, a.Version, a.Uninstall)).ToList();
@@ -86,6 +113,32 @@ public sealed partial class InstalledApps(History history) : IUndoer
         var locations = list.Where(a => a.Location is not null).Select(a => a.Location!).ToList();
         list = list.Select(a => a.Location is null || OwnsFolder(a, locations) ? a : a with { Location = null }).ToList();
         return list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>One entry of the list, or null when Windows wouldn't show it either.</summary>
+    static InstalledApp? ReadEntry(RegistryKey parent, string sub, string id, bool perUser, Launchers launchers)
+    {
+        try
+        {
+            using var k = parent.OpenSubKey(sub);
+            if (k?.GetValue("DisplayName") is not string name || string.IsNullOrWhiteSpace(name)) return null;
+            if (k.GetValue("SystemComponent") is int sc && sc == 1) return null;          // hidden from Settings → Apps too
+            if (k.GetValue("ParentKeyName") is string) return null;                       // an update/part of another app
+            if (k.GetValue("ReleaseType") is string rt && rt.Contains("Update", StringComparison.OrdinalIgnoreCase)) return null;
+            // as written: Windows would fill in %names% from a list any program can change (UninstallCommand does it safely)
+            var uninstall = k.GetValue("UninstallString", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+            if (string.IsNullOrWhiteSpace(uninstall)) return null;
+            long? bytes = k.GetValue("EstimatedSize") is int kb && kb > 0 ? kb * 1024L : null;
+            DateTime? installed = k.GetValue("InstallDate") is string d && DateTime.TryParseExact(d.Trim(), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt) ? dt : null;
+            return new(id, name.Trim(), (k.GetValue("Publisher") as string)?.Trim(), (k.GetValue("DisplayVersion") as string)?.Trim(),
+                installed, bytes, uninstall, perUser, GroupName(name))
+            {
+                QuietUninstall = k.GetValue("QuietUninstallString", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
+                Location = FindLocation(k.GetValue("InstallLocation") as string, uninstall, k.GetValue("DisplayIcon") as string, launchers),
+                EntryChangeable = !perUser && UninstallCommand.OthersCanChange(k),
+            };
+        }
+        catch { return null; }
     }
 
     /// <summary>
@@ -134,95 +187,268 @@ public sealed partial class InstalledApps(History history) : IUndoer
     /// <summary>
     /// Removes an app with one click (after the owner confirmed): runs its uninstaller quietly when PitStop knows how
     /// (Windows Installer, Inno Setup, NSIS, Squirrel, or the app's own quiet command), otherwise opens its normal uninstaller.
-    /// Apps installed for everyone need admin rights, so Windows asks first. Recorded in History as "can't be undone".
+    /// Apps installed for everyone need admin rights, so Windows asks first. History only says "Removed" once the app is gone.
     /// </summary>
     public UninstallResult Remove(string id, TimeSpan? wait = null)
     {
-        var app = List().FirstOrDefault(a => a.Id == id);
-        if (app?.Uninstall is null)
-        {
-            var missing = history.Begin(ChangeKind, "Remove an app", [], new { id });
-            return new(history.Finish(missing.Id, ChangeState.Failed, "That app isn't in Windows' list any more."), false, false, "That app isn't in Windows' list any more. It may already be gone.");
-        }
+        var app = ReadList().FirstOrDefault(a => a.Id == id);
+        if (app is null) return Refuse("Uninstall an app", [], new { Id = id }, "That app isn't in Windows' list any more. It may already be gone.");
+        var title = $"Uninstall {app.Name}";
+        string[] lines = [$"{app.Name} {app.Version}".Trim()];
         if (IsSideBySide(app.Name) || app.Name.Equals("PitStop", StringComparison.OrdinalIgnoreCase))
-        {
-            var refused = history.Begin(ChangeKind, $"Remove {app.Name}", [app.Name], new { app.Id });
-            return new(history.Finish(refused.Id, ChangeState.Failed, "PitStop doesn't remove this one: other apps need it."), false, false, $"PitStop doesn't remove {app.Name}: other apps and tools need it.");
-        }
-        var plan = PlanFor(app);
-        var change = history.Begin(ChangeKind, $"Removed {app.Name}", [$"{app.Name} {app.Version}".Trim()], new { app.Id, app.Name, app.Version, plan.How });
+            return Refuse(title, lines, new { app.Id }, $"PitStop doesn't remove {app.Name}: other apps and tools need it.");
+        if (_shown.TryGetValue(id, out var shown) && shown != (app.Uninstall, app.QuietUninstall)) return Refuse(title, lines, new { app.Id }, ChangedNote(app.Name));
+        var plan = MakePlan(app, FindLaunchers());
+        if (plan.Refusal is not null) return Refuse(title, lines, new { app.Id }, $"PitStop didn't uninstall {app.Name}. {plan.Refusal} You can still look for it in Windows: Settings, then Apps.");
+        if (!plan.Admin && RunningAsAdmin())       // whatever PitStop starts would get its admin rights too
+            return Refuse(title, lines, new { app.Id }, $"PitStop is running as admin right now, and {app.Name}'s uninstaller shouldn't get those rights. Close PitStop, open it normally, and try again.");
+
+        var me = new object();
+        _active[id] = me;        // before the History entry exists, so RefreshOpened never mistakes it for an interrupted one
+        bool watching = false;
         try
         {
-            var psi = new ProcessStartInfo(plan.Exe, plan.Args) { UseShellExecute = true };
-            if (!app.PerUser) psi.Verb = "runas";          // installed for everyone: Windows asks for admin rights
-            if (plan.Quiet) psi.WindowStyle = ProcessWindowStyle.Hidden;
-            using var p = Process.Start(psi);
-            if (!plan.Quiet)
-                return new(history.Finish(change.Id, ChangeState.CannotUndo, $"Opened {app.Name}'s own uninstaller ({plan.How}). Removing an app can't be undone by PitStop."),
-                    true, false, $"{app.Name} can't be removed quietly, so its own uninstaller is open. Follow its steps.");
-            p?.WaitForExit(wait ?? TimeSpan.FromMinutes(15));
-            // some uninstallers hand the work to a copy of themselves and exit early: give them a little while
-            bool gone = false;
-            for (int i = 0; i < 45 && !(gone = !StillInstalled(app.Id)); i++) Thread.Sleep(2000);
-            var note = gone ? $"{app.Name} was removed ({plan.How}). Removing an app can't be undone by PitStop; you'd install it again."
-                            : $"{app.Name}'s uninstaller finished, but Windows still lists it. It may need a restart, or it may have stopped.";
-            return new(history.Finish(change.Id, gone ? ChangeState.CannotUndo : ChangeState.Failed, note), gone, gone,
-                gone ? $"{app.Name} is removed." : note);
+            var others = ReadList().Where(a => a.Group == app.Group).Select(a => a.Id).ToList();
+            var change = history.Begin(ChangeKind, title, lines, new { app.Id, app.Name, app.Version, plan.How, app.Group, Others = others });
+            UninstallResult Failed(string note) => new(history.Finish(change.Id, ChangeState.Failed, note), false, false, note);
+            ProcessTree tree;
+            try { tree = StartUninstaller(app, plan); }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { return Failed($"You said no to admin rights, so {app.Name} was left installed."); }
+            catch (StartRefused ex) { return Failed(ex.Message); }
+            catch (Exception ex) { return Failed("Couldn't start its uninstaller: " + ex.Message); }
+
+            if (plan.Quiet)
+            {
+                // Windows Installer only ends when it's done; other uninstallers may still be finishing somewhere else
+                var grace = plan.Exe == UninstallCommand.MsiExec ? Min(Wait.QuietGrace, TimeSpan.FromSeconds(5)) : Wait.QuietGrace;
+                var end = WaitFor(app.Id, tree, wait ?? TimeSpan.FromMinutes(15), grace, false, me);
+                if (end == Outcome.Gone)
+                {
+                    // it often leaves the list first and deletes its files after
+                    for (var sw = Stopwatch.StartNew(); tree.Alive && sw.Elapsed < TimeSpan.FromMinutes(1); tree.Update()) Thread.Sleep(Min(Wait.Poll, TimeSpan.FromSeconds(1)));
+                    return new(SayRemoved(change.Id, app.Name, plan.How), true, true, $"{app.Name} is removed.");
+                }
+                if (end != Outcome.StillOpen)
+                {
+                    var note = $"{app.Name}'s uninstaller finished, but Windows still lists it. It may need a restart, or it may have stopped.";
+                    return new(history.Finish(change.Id, ChangeState.Failed, note, label: NotFinished), false, false, note);
+                }
+            }
+            change = history.Finish(change.Id, ChangeState.CannotUndo, $"Opened {app.Name}'s own uninstaller ({plan.How}). Removing an app can't be undone by PitStop.", label: Opened);
+            // on its own thread: the owner can take their time, and PitStop can do other things
+            new Thread(() => WatchOpened(change.Id, app, plan, tree, me)) { IsBackground = true, Name = "Uninstaller watch" }.Start();
+            watching = true;
+            return new(change, true, false, plan.Quiet
+                ? $"{app.Name}'s uninstaller is taking a long time. PitStop keeps watching it, and History will say how it ended."
+                : $"{app.Name} can't be removed quietly, so its own uninstaller is open. Follow its steps."
+                  + (plan.Changeable ? " Any program on this PC could have changed this uninstaller, so PitStop didn't run it as admin. If Windows asks for admin rights, check the name it shows before you say yes." : ""));
         }
-        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        finally { if (!watching) _active.TryRemove(new(id, me)); }
+    }
+
+    UninstallResult Refuse(string title, IEnumerable<string> lines, object data, string note) =>
+        new(history.Finish(history.Begin(ChangeKind, title, lines, data).Id, ChangeState.Failed, note), false, false, note);
+
+    static string ChangedNote(string name) => $"{name}'s uninstall command changed since PitStop showed it to you, so nothing was run. Open the list of apps again and have another look.";
+
+    sealed class StartRefused(string why) : Exception(why);
+
+    /// <summary>Looks at the entry and the file one last time, then starts exactly that program with its full path.</summary>
+    ProcessTree StartUninstaller(InstalledApp app, UninstallPlan plan)
+    {
+        // while this is open nothing can write to the file or swap it
+        using var hold = File.Open(plan.Exe, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var now = ReadList().FirstOrDefault(a => a.Id == app.Id);
+        if (now is null || (now.Name, now.Uninstall, now.QuietUninstall) != (app.Name, app.Uninstall, app.QuietUninstall) || MakePlan(now, FindLaunchers()) != plan)
+            throw new StartRefused(ChangedNote(app.Name));
+
+        var psi = StartInfo(plan);
+        if (plan.Admin) { CheckShell(); hold.Dispose(); }     // only admins can change this file, so nothing needs holding while Windows asks
+        var before = DateTime.UtcNow;
+        try { using var p = Start(psi); return new ProcessTree(p, before); }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 740 && !plan.Admin)      // "this program wants admin rights"
         {
-            return new(history.Finish(change.Id, ChangeState.Failed, "You said no to admin rights, so nothing was removed."), false, false, $"You said no to admin rights, so {app.Name} was left installed.");
-        }
-        catch (Exception ex)
-        {
-            return new(history.Finish(change.Id, ChangeState.Failed, "Couldn't start its uninstaller: " + ex.Message), false, false, "Couldn't start its uninstaller: " + ex.Message);
+            if (app.PerUser) throw new StartRefused($"{app.Name} was installed only for you, but its uninstaller wants admin rights. Any program could have set that up, so PitStop didn't start it. You can remove it in Windows: Settings, then Apps.");
+            CheckShell();
+            psi.UseShellExecute = true;      // no "runas": the program asks for itself, and Windows shows its name
+            using var p = Start(psi);
+            return new ProcessTree(p, before);
         }
     }
 
-    static bool StillInstalled(string id)
+    /// <summary>Always the full path. Windows' own "open" (which can ask for admin rights) is only used when admin rights are needed.</summary>
+    internal static ProcessStartInfo StartInfo(UninstallPlan plan)
     {
-        var hive = id.StartsWith("HKCU\\") ? Registry.CurrentUser : Registry.LocalMachine;
-        using var k = hive.OpenSubKey(id[5..]);
-        return k is not null;
+        var psi = new ProcessStartInfo(plan.Exe, plan.Args) { UseShellExecute = plan.Admin, WorkingDirectory = Path.GetDirectoryName(plan.Exe)! };
+        if (plan.Admin) psi.Verb = "runas";
+        if (plan.Quiet) { psi.WindowStyle = ProcessWindowStyle.Hidden; psi.CreateNoWindow = true; }
+        return psi;
     }
 
-    /// <summary>Works out a quiet way to remove the app, or falls back to its normal uninstaller.</summary>
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, UninstallPlan> Plans = new();
-
-    public static UninstallPlan PlanFor(InstalledApp app) =>
-        Plans.GetOrAdd(app.Uninstall + "|" + app.QuietUninstall, _ => MakePlan(app));
-
-    static UninstallPlan MakePlan(InstalledApp app)
+    /// <summary>Asking for admin rights goes through Windows' "how to open an .exe" setting, which a bad program can replace for this account.</summary>
+    static void CheckShell()
     {
-        var (exe, args) = SplitCommand(app.Uninstall!);
+        foreach (var verb in new[] { "open", "runas" })
+        {
+            using var k = Registry.CurrentUser.OpenSubKey($@"Software\Classes\exefile\shell\{verb}\command");
+            if (k is not null) throw new StartRefused("Something changed how Windows starts programs for your account, so PitStop didn't ask for admin rights. Nothing was run.");
+        }
+    }
+
+    enum Outcome { Gone, Ended, StillOpen, Replaced }
+
+    /// <summary>Waits until the app is gone, its uninstaller (with everything it started) has ended, or time is up.</summary>
+    Outcome WaitFor(string id, ProcessTree tree, TimeSpan limit, TimeSpan grace, bool byLauncher, object me)
+    {
+        var sw = Stopwatch.StartNew();
+        TimeSpan? ended = null;
+        while (true)
+        {
+            if (StillInstalled(id) == false) return Outcome.Gone;
+            if (!_active.TryGetValue(id, out var newest) || newest != me) return Outcome.Replaced;
+            tree.Update();
+            if (tree.Alive) ended = null; else ended ??= sw.Elapsed;
+            if (!byLauncher && sw.Elapsed - ended >= grace) return Outcome.Ended;
+            if (sw.Elapsed >= limit) return byLauncher ? Outcome.Ended : Outcome.StillOpen;
+            // often at first, to see an uninstaller hand over to a copy of itself; then rarely
+            Thread.Sleep(sw.Elapsed < TimeSpan.FromSeconds(15) ? Min(Wait.Poll, TimeSpan.FromMilliseconds(250)) : Wait.Poll);
+        }
+    }
+
+    void WatchOpened(string changeId, InstalledApp app, UninstallPlan plan, ProcessTree tree, object me)
+    {
+        Change? done = null;
+        try
+        {
+            var end = WaitFor(app.Id, tree, plan.ByLauncher ? Wait.LauncherLimit : Wait.OpenLimit, Wait.OpenGrace, plan.ByLauncher, me);
+            lock (_finish)
+            {
+                if (end == Outcome.Gone) done = SayRemoved(changeId, app.Name, plan.How);
+                else if (end != Outcome.StillOpen) done = SayNotFinished(changeId, app.Name);
+            }
+        }
+        catch { }        // RefreshOpened has another look later
+        finally { _active.TryRemove(new(app.Id, me)); }
+        try { if (done is not null) Updated?.Invoke(done); } catch { }
+    }
+
+    Change SayRemoved(string changeId, string name, string? how = null) =>
+        history.Finish(changeId, ChangeState.CannotUndo, $"{name} was removed{(how is null ? "" : $" ({how})")}. Removing an app can't be undone by PitStop; you'd install it again.", label: Removed, title: $"Removed {name}");
+
+    Change SayNotFinished(string changeId, string name) =>
+        history.Finish(changeId, ChangeState.Failed, $"{name} is still in Windows' list, so it wasn't removed. Its uninstaller may have been closed, or it may need a restart.", label: NotFinished, title: $"Uninstall {name}");
+
+    sealed record Recorded(string? Id, string? Name, string? Group, List<string>? Others);
+
+    /// <summary>
+    /// Looks again at uninstalls that weren't finished when PitStop last looked, and corrects what History says about them.
+    /// Quick (it only looks in the list of apps), and never fails: at worst an entry keeps its old text.
+    /// </summary>
+    public void RefreshOpened()
+    {
+        try
+        {
+            List<InstalledApp>? list = null;
+            var done = new HashSet<string>();        // newest first: only the latest try for an app can be the one that removed it
+            foreach (var item in history.Items.Where(c => c.Kind == ChangeKind))
+            {
+                try
+                {
+                    lock (_finish)
+                    {
+                        if (history.Get(item.Id) is not { } c || History.Read<Recorded>(c) is not { Id: { } id, Name: { Length: > 0 } name } data) continue;
+                        if (_active.ContainsKey(id)) { done.Add(id); continue; }
+                        // before 0.3.2 everything was called "Removed ...", even when the uninstaller had only been opened
+                        bool old = c.Label is null && c.Title.StartsWith("Removed ");
+                        bool open = c.Label is Opened or NotFinished || c.State == ChangeState.InProgress || old && c.State == ChangeState.CannotUndo && c.Note?.StartsWith("Opened ") == true;
+                        if (!open)
+                        {
+                            if (old && c.State == ChangeState.Failed) history.Finish(c.Id, c.State, c.Note, title: $"Uninstall {name}");
+                            else if (c.State == ChangeState.CannotUndo) done.Add(id);
+                            continue;
+                        }
+                        bool newest = done.Add(id);
+                        if (StillInstalled(id) is not { } listed) continue;
+                        // an update can swap the app's entry for a new one: the old entry is gone, but the app isn't
+                        bool swapped = !listed && data.Others is not null && (list ??= ReadList()).Any(a => a.Group == data.Group && !data.Others.Contains(a.Id));
+                        if (newest && !listed && !swapped) SayRemoved(c.Id, name);
+                        else if (c.Label != NotFinished) SayNotFinished(c.Id, name);
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>Is the app still in Windows' list? Null when the id isn't from a place PitStop reads.</summary>
+    bool? StillInstalled(string id)
+    {
+        foreach (var (root, path, perUser) in Places)
+        {
+            var start = IdStart(path, perUser);
+            if (!id.StartsWith(start, StringComparison.OrdinalIgnoreCase) || id.Length == start.Length) continue;
+            try { using var k = root.OpenSubKey(path + "\\" + id[start.Length..]); return k?.GetValue("DisplayName") is not null; }
+            catch { return true; }       // can't look, so don't claim it's gone
+        }
+        return null;
+    }
+
+    static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    /// <summary>How the app would be removed, for showing on screen. Worked out from the files as they are now; Remove works it out again itself.</summary>
+    public static UninstallPlan PlanFor(InstalledApp app) => MakePlan(app, Launchers.OnThisPc());
+
+    /// <summary>Works out a quiet way to remove the app, or falls back to its normal uninstaller, or refuses.</summary>
+    internal static UninstallPlan MakePlan(InstalledApp app, Launchers launchers)
+    {
+        var main = UninstallCommand.Read(app.Uninstall, launchers);
+        if (main.Refusal is not null) return new("", "", false, "PitStop can't remove this one") { Refusal = main.Refusal };
+        // Steam and Epic run as the normal user and ask for admin rights themselves when a game needs it
+        if (main.Kind is CommandKind.Steam or CommandKind.Epic) return new(main.Exe, main.Args, false, main.Kind == CommandKind.Steam ? "Steam asks you to confirm" : "the game launcher asks you") { ByLauncher = true };
+
+        // admin rights only for an entry that only admins could have written
+        bool admin = !app.PerUser && !app.EntryChangeable;
+        if (main.Kind == CommandKind.WindowsInstaller) return Msi(main);
+
+        if (!app.PerUser && (!admin || UninstallCommand.OthersCanChange(main.Exe)))
+            return new(main.Exe, main.Args, false, "its normal uninstaller, which asks for admin rights itself if it needs them") { Changeable = true };
+
+        if (!string.IsNullOrWhiteSpace(app.QuietUninstall) && UninstallCommand.Read(app.QuietUninstall, launchers) is { Refusal: null } q)
+        {
+            if (q.Kind == CommandKind.WindowsInstaller) return Msi(q);
+            if (q.Kind == CommandKind.Program && (app.PerUser || !UninstallCommand.OthersCanChange(q.Exe))) return new(q.Exe, q.Args, true, "the app's own quiet uninstall") { Admin = admin };
+        }
+        var (exe, args) = (main.Exe, main.Args);
         var file = Path.GetFileName(exe);
-        if (app.Uninstall!.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) || app.Uninstall.StartsWith("com.epicgames", StringComparison.OrdinalIgnoreCase))
-            return new(app.Uninstall, "", false, "the game launcher asks you");
-        if (args.Contains("steam://uninstall", StringComparison.OrdinalIgnoreCase)) return new(exe, args, false, "Steam asks you to confirm");
-        if (file.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase) || file.Equals("msiexec", StringComparison.OrdinalIgnoreCase))
+        if (file.StartsWith("unins", StringComparison.OrdinalIgnoreCase) && Looks(exe, "Inno Setup"))
+            return new(exe, (args + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART").Trim(), true, "quietly") { Admin = admin };
+        if (Looks(exe, "Nullsoft"))
+            return new(exe, (args + " /S").Trim(), true, "quietly") { Admin = admin };
+        if (file.Equals("Update.exe", StringComparison.OrdinalIgnoreCase) && args.Contains("--uninstall", StringComparison.OrdinalIgnoreCase))
+            return new(exe, args.Contains(" -s") ? args : args + " -s", true, "quietly") { Admin = admin };
+        return new(exe, args, false, "its normal uninstaller") { Admin = admin };
+
+        UninstallPlan Msi(CommandRead r)
         {
-            var guid = MsiGuid().Match(args);
-            if (guid.Success) return new(exe, $"/X{guid.Value} /qn /norestart", true, "Windows Installer, quietly");
+            // an entry any program can write could name a different app's product code: then Windows Installer asks first, showing the real name
+            bool sure = admin || app.PerUser && app.Id.EndsWith("\\" + r.ProductCode, StringComparison.OrdinalIgnoreCase);
+            return sure ? new(r.Exe, r.Args + " /qn /norestart", true, "Windows Installer, quietly") { Admin = admin }
+                        : new(r.Exe, r.Args, false, "Windows Installer asks you to confirm") { Changeable = !app.PerUser };
         }
-        if (!string.IsNullOrWhiteSpace(app.QuietUninstall))
-        {
-            var (qe, qa) = SplitCommand(app.QuietUninstall);
-            return new(qe, qa, true, "the app's own quiet uninstall");
-        }
-        if (File.Exists(exe))
-        {
-            if (file.StartsWith("unins", StringComparison.OrdinalIgnoreCase) && Looks(exe, "Inno Setup"))
-                return new(exe, (args + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART").Trim(), true, "quietly");
-            if (Looks(exe, "Nullsoft"))
-                return new(exe, (args + " /S").Trim(), true, "quietly");
-            if (file.Equals("Update.exe", StringComparison.OrdinalIgnoreCase) && args.Contains("--uninstall", StringComparison.OrdinalIgnoreCase))
-                return new(exe, args.Contains(" -s") ? args : args + " -s", true, "quietly");
-        }
-        return new(exe, args, false, "its normal uninstaller");
     }
 
-    /// <summary>Does the uninstaller program contain this maker's name (Inno Setup, Nullsoft)? Reads at most 4 MB.</summary>
+    /// <summary>Does the uninstaller program contain this maker's name (Inno Setup, Nullsoft)? Reads at most 4 MB.
+    /// Remembered per file, size and date (the screen asks often); a changed file is read again.</summary>
     static bool Looks(string exe, string marker)
+    {
+        (string, string, long, DateTime) key;
+        try { var f = new FileInfo(exe); key = (exe, marker, f.Length, f.LastWriteTimeUtc); } catch { return false; }
+        return Looked.GetOrAdd(key, _ => Contains(exe, marker));
+    }
+    static readonly ConcurrentDictionary<(string, string, long, DateTime), bool> Looked = new();
+
+    static bool Contains(string exe, string marker)
     {
         try
         {
@@ -235,7 +461,7 @@ public sealed partial class InstalledApps(History history) : IUndoer
     }
 
     /// <summary>The app's folder: InstallLocation, else where its uninstaller or icon lives. Never a drive root or a shared folder.</summary>
-    static string? FindLocation(string? installLocation, string uninstall, string? icon)
+    static string? FindLocation(string? installLocation, string uninstall, string? icon, Launchers launchers)
     {
         static string? Ok(string? dir)
         {
@@ -256,36 +482,15 @@ public sealed partial class InstalledApps(History history) : IUndoer
             catch { return null; }
         }
         if (Ok(installLocation) is { } a) return a;
-        var (exe, _) = SplitCommand(uninstall);
-        if (!Path.GetFileName(exe).StartsWith("msiexec", StringComparison.OrdinalIgnoreCase) && Ok(Path.GetDirectoryName(exe)) is { } b) return b;
+        if (UninstallCommand.Read(uninstall, launchers) is { Refusal: null, Kind: CommandKind.Program } cmd && Ok(Path.GetDirectoryName(cmd.Exe)) is { } b) return b;
         if (icon is not null && Ok(Path.GetDirectoryName(icon.Split(',')[0].Trim('"'))) is { } c) return c;
         return null;
     }
 
     public (bool ok, string note) Undo(Change c) => (false, "Removing an app can't be undone by PitStop. You'd install it again.");
 
-    /// <summary>Splits an UninstallString into program + arguments. MsiExec "/I" (repair) is turned into "/X" (remove).</summary>
-    public static (string exe, string args) SplitCommand(string cmd)
-    {
-        cmd = cmd.Trim();
-        string exe, args;
-        if (cmd.StartsWith('"') && cmd.IndexOf('"', 1) is int end and > 0) { exe = cmd[1..end]; args = cmd[(end + 1)..].Trim(); }
-        else
-        {
-            cmd = cmd.TrimStart('"'); // a quote that never closes: read the rest as an unquoted command instead of failing
-            int i = cmd.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-            if (i > 0) { exe = cmd[..(i + 4)]; args = cmd[(i + 4)..].Trim(); }
-            else { int sp = cmd.IndexOf(' '); exe = sp < 0 ? cmd : cmd[..sp]; args = sp < 0 ? "" : cmd[(sp + 1)..].Trim(); }
-        }
-        if (Path.GetFileName(exe).Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase) || exe.Equals("msiexec", StringComparison.OrdinalIgnoreCase))
-            args = MsiInstall().Replace(args, "/X");
-        return (Environment.ExpandEnvironmentVariables(exe), args);
-    }
-
     [GeneratedRegex(@"\([^)]*\)|\[[^\]]*\]")] private static partial Regex Brackets();
     [GeneratedRegex(@"\bv?\d+(\.\d+)+\b|\b\d{3,}\b|\bversion\b|\bbuild\b")] private static partial Regex Versionish();
     [GeneratedRegex(@"\b(x64|x86|amd64|arm64|64-bit|32-bit|64 bit|32 bit|win64|win32)\b")] private static partial Regex Bits();
     [GeneratedRegex(@"\s+")] private static partial Regex Spaces();
-    [GeneratedRegex(@"/I(?=\{)", RegexOptions.IgnoreCase)] private static partial Regex MsiInstall();
-    [GeneratedRegex(@"\{[0-9A-Fa-f\-]{36}\}")] private static partial Regex MsiGuid();
 }
