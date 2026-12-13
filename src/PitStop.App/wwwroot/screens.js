@@ -10,7 +10,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // ---------- navigation ----------
 const loaded = {};
-const LOADERS = { storage: () => sxStart(), game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => host("hi.load"), settings: () => host("se.load") };
+const LOADERS = { storage: () => sxStart(), game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => { lf.id = null; host("hi.load"); }, settings: () => host("se.load") };
 const RELOAD_EACH_TIME = new Set(["history", "game"]);
 document.querySelectorAll(".nav[data-view]").forEach(a => {
   a.addEventListener("click", () => show(a.dataset.view));
@@ -411,6 +411,7 @@ function historyChip(c) {
 function renderHistory(items) {
   const body = $("hiBody");
   $("hiUndoAll").disabled = !items.some(c => c.canUndo);
+  if (lf.id) return;   // the leftovers panel is open; Back loads the list again
   if (!items.length) { body.innerHTML = `<div class="card"><p class="empty">PitStop hasn't changed anything yet.</p></div>`; return; }
   body.innerHTML = `<div class="card hist"><ul class="rows">${items.map(c => {
     const [label, cls] = historyChip(c);
@@ -418,8 +419,9 @@ function renderHistory(items) {
       <div class="nm">${h(c.title)} <span class="chip ${cls}">${h(label)}</span></div>
       ${c.lines?.length ? `<div class="lines">${h(c.lines.slice(0, 8).join(", "))}${c.lines.length > 8 ? "…" : ""}</div>` : ""}
       ${c.note ? `<div class="meta">${h(c.note)}</div>` : ""}</div>
-      <div class="side-r">${c.canUndo ? `<button class="btn ghost small hi-undo" data-id="${attr(c.id)}">Undo</button>` : ""}</div></li>`;
+      <div class="side-r">${c.canUndo ? `<button class="btn ghost small hi-undo" data-id="${attr(c.id)}">Undo</button>` : ""}${c.leftovers ? `<button class="btn ghost small hi-left" data-id="${attr(c.id)}">Look for leftovers</button>` : ""}</div></li>`;
   }).join("")}</ul></div>`;
+  body.querySelectorAll(".hi-left").forEach(b => b.onclick = () => openLeftovers(b.dataset.id));
   body.querySelectorAll(".hi-undo").forEach(b => b.onclick = async () => {
     const c = items.find(x => x.id === b.dataset.id);
     if (!await confirmBox("Undo this change?", `<p><b>${h(c.title)}</b></p>${c.lines?.length ? listHtml(c.lines) : ""}<p>PitStop will put this back the way it was.</p>`, "Undo")) return;
@@ -428,8 +430,71 @@ function renderHistory(items) {
 }
 $("hiUndoAll").onclick = async () => {
   if (!await confirmBox("Undo everything?", "<p>PitStop will put back every change it has made that can still be undone, newest first: reopen apps, switch startup apps back, and restore files from the Recycle Bin.</p><p>Removed apps and Windows leftovers can't be put back.</p>", "Undo everything")) return;
+  lf = { id: null, scan: null, picked: new Set() };   // the list shows again when it's done, even if this was pressed beside the leftovers
   busy($("hiBody"), "Putting everything back…"); host("hi.undoAll");
 };
+
+// ---- what a removed app left behind (PitStop 0.4) ----
+// Looking changes nothing. Nothing is ticked for you; PitStop looks again just before moving anything.
+let lf = { id: null, scan: null, picked: new Set() };
+const LF_KIND = { __proto__: null, "Folder": "Folder", "Shortcut": "Shortcut", "Start menu folder": "Start menu folder", "Startup": "Starts with Windows" };
+function openLeftovers(id) {
+  lf = { id, scan: null, picked: new Set() };
+  busy($("hiBody"), "Looking for what it left behind… This only looks; nothing is moved.");
+  host("lf.find", { id });
+}
+function closeLeftovers() { lf = { id: null, scan: null, picked: new Set() }; busy($("hiBody"), "Loading…"); host("hi.load"); }
+function renderLeftovers() {
+  const body = $("hiBody"), s = lf.scan;
+  if (!s) return;
+  const app = plain(s.app) || "this app";
+  let html = `<div class="card slim"><div class="card-h"><h2>What ${h(app)} left behind</h2><button class="linkish" id="lfBack">Back to History</button></div>`;
+  if (s.refusal) { body.innerHTML = html + `<p style="margin-top:8px">${h(s.refusal)}</p></div>`; $("lfBack").onclick = closeLeftovers; return; }
+  html += `<p class="muted small" style="margin-top:4px">Nothing is ticked for you. Ticked folders and shortcuts go to the <b>Recycle Bin</b>, so you can put them back from History. Startup entries are only switched off, so they can be switched back on. Settings the app kept in Windows' registry are left alone.</p></div>`;
+  const items = s.items || [];
+  if (!items.length) html += `<div class="card"><p class="empty">PitStop found nothing it can tell belonged to ${h(app)}.</p></div>`;
+  else html += `<div class="card"><ul class="rows">${items.map(i => {
+    const chips = [`<span class="chip keep">${h(LF_KIND[i.kind] ?? i.kind)}</span>`];
+    if (!i.sure) chips.push(`<span class="chip choice">Not sure</span>`);
+    if (i.mark === "saves" || i.mark === "files") chips.push(`<span class="chip hot">${i.mark === "saves" ? "May hold saves" : "May hold your files"}</span>`);
+    if (i.mark === "settings") chips.push(`<span class="chip keep">Settings</span>`);
+    const box = i.blocked ? `<span></span>` : `<input type="checkbox" class="check lf-one" data-id="${attr(i.id)}" aria-label="${h(i.name)}" ${lf.picked.has(i.id) ? "checked" : ""}>`;
+    return `<li class="row">${box}<div><div class="nm">${h(i.name)} ${chips.join(" ")}</div><div class="meta">${h(i.why)}</div>
+      ${i.markNote ? `<div class="warnline">${h(i.markNote)}</div>` : ""}${i.blocked ? `<div class="warnline">${h(i.blocked)}</div>` : ""}
+      <div class="pathline" title="${h(i.path)}">${h(i.path)}</div></div><div class="side-r">${i.kind === "Startup" ? "" : h(i.size)}</div></li>`;
+  }).join("")}</ul></div>`;
+  const alone = s.leftAlone || [];
+  if (alone.length) html += `<div class="card"><details><summary class="muted small">${plural(alone.length, "thing")} that looked like ${h(app)}'s, left alone</summary>
+    <ul class="rows">${alone.map(a => `<li class="row norow-check"><div><div class="nm">${h(a.name)}</div><div class="meta">${h(a.why)}</div><div class="pathline" title="${h(a.path)}">${h(a.path)}</div></div><div></div></li>`).join("")}</ul></details></div>`;
+  const pickedNow = () => items.filter(i => lf.picked.has(i.id) && !i.blocked);
+  const barText = n => n ? `<b>${plural(n, "thing")} ticked</b>` : "Tick what you want to clean up.";
+  html += `<div class="bar-actions"><span class="what" id="lfCount" aria-live="polite">${barText(pickedNow().length)}</span>
+    <button class="btn" id="lfGo" ${pickedNow().length ? "" : "disabled"}>Clean up ticked…</button></div>`;
+  body.innerHTML = html;
+  $("lfBack").onclick = closeLeftovers;
+  // a tick only changes the count and the button, so keyboard and screen reader users keep their place
+  body.querySelectorAll(".lf-one").forEach(c => c.onchange = () => {
+    c.checked ? lf.picked.add(c.dataset.id) : lf.picked.delete(c.dataset.id);
+    const n = pickedNow().length;
+    $("lfCount").innerHTML = barText(n); $("lfGo").disabled = !n;
+  });
+  $("lfGo").onclick = async () => {
+    const picked = pickedNow();
+    if (!picked.length) return;
+    const toBin = picked.filter(i => i.kind !== "Startup"), offs = picked.filter(i => i.kind === "Startup");
+    const marked = picked.filter(i => i.mark === "saves" || i.mark === "files"), unsure = picked.filter(i => !i.sure);
+    const settings = picked.filter(i => i.mark === "settings");
+    if (!await confirmBox(`Clean up what ${app} left behind?`,
+      `${toBin.length ? `<p>Move to the Recycle Bin:</p>${listHtml(toBin.map(i => `${plain(i.name)} (${plain(i.size)}), at ${plain(i.path)}`))}` : ""}
+       ${offs.length ? `<p>Stop these starting with Windows (switched off, not deleted):</p>${listHtml(offs.map(i => i.name))}` : ""}
+       ${marked.length ? `<p><b>${plural(marked.length, "folder")} may hold game saves or your own files:</b> ${h(marked.map(i => i.name).join(", "))}. Check ${marked.length === 1 ? "it" : "them"} first if you're not sure.</p>` : ""}
+       ${settings.length ? `<p>${h(settings.map(i => i.name).join(", "))} ${settings.length === 1 ? "holds" : "hold"} the app's settings. If you install it again, it starts fresh.</p>` : ""}
+       ${unsure.length ? `<p><b>PitStop isn't sure about ${h(unsure.map(i => i.name).join(", "))}.</b> ${unsure.length === 1 ? "It" : "They"} may belong to something else.</p>` : ""}
+       <p>PitStop looks again just before it moves anything. You can put it all back from History, or from the Recycle Bin until you empty it.</p>`, "Clean up")) return;
+    busy(body, "Cleaning up…");
+    host("lf.clean", { id: lf.id, ids: picked.map(i => i.id) });
+  };
+}
 
 // ================= SETTINGS =================
 let saveTimer, seSaving = 0; // saves still waiting for their reply
@@ -503,11 +568,29 @@ window.PitStopScreens = {
       case "ap.list": cl.apps = m; renderCleanupAll(); break;
       case "ap.done":
         removing = null; if ($("rmBar")) $("rmBar").hidden = true; toast(m.note, !m.ok);
-        if (m.removed) setTimeout(() => { cl.apps = null; host("ap.load"); if (sx.path) { sx.level = null; sxOpen(sx.path, true); } host("ov.drives"); }, 3000);  // uninstallers tidy up a moment after they finish
+        if (m.removed) setTimeout(async () => {   // uninstallers tidy up a moment after they finish
+          cl.apps = null; host("ap.load"); if (sx.path) { sx.level = null; sxOpen(sx.path, true); } host("ov.drives");
+          if (m.leftovers && m.change && !boxOpen && await confirmBox("Look for what it left behind?",
+            `<p>${h(m.change.title)}. Uninstallers often leave folders, shortcuts or startup entries behind.</p><p>PitStop can look for them. Looking changes nothing: you pick what goes, and it goes to the Recycle Bin.</p>`, "Look", false)) {
+            show("history"); openLeftovers(m.change.id);
+          }
+        }, 3000);
         // it didn't start: its uninstaller may have changed, so show (and offer) it as it is now
         else if (!m.ok) { host("ap.load"); if (sx.path && !sx.measuring) host("sx.open", { path: sx.path }); }
         break;
-      case "ap.gone": if (cl.apps) host("ap.load"); host("ov.drives"); break;   // an uninstaller that was left open has finished
+      case "ap.gone":   // an uninstaller that was left open has finished
+        if (cl.apps) host("ap.load"); host("ov.drives");
+        if (m.leftovers) toast("An app's uninstaller finished. In History you can look for what it left behind.");
+        break;
+      case "lf.list": if (m.id === lf.id) { lf.scan = m.scan; renderLeftovers(); } break;
+      case "lf.done": {
+        const left = m.skipped.length;
+        const did = [m.moved ? `Moved ${plural(m.moved, "thing")} (${m.size}) to the Recycle Bin.` : "", m.startupOff ? "Switched off at startup." : ""].join(" ").trim();
+        toast((did || "Nothing was moved.") + (left ? ` ${left} left alone: ${m.skipped[0].why}` : ""), !m.moved && !m.startupOff);
+        loaded.startup = false;
+        if (m.id === lf.id) { lf.scan = m.scan; lf.picked = new Set(); renderLeftovers(); }
+        break;
+      }
       case "ov.drives": window.PitStopDrives?.(m.drives); sx.drives = m.drives; break;
       case "goto": show(m.view); break;
       case "sx.drives": sx.drives = m.drives; renderStorage(); break;
@@ -539,6 +622,8 @@ window.PitStopScreens = {
           case "gm.load": case "gm.start": case "gm.stop": gm.outcomes = null; renderGame(); break;
           case "st.load": case "st.set": st.queue = []; st.pending = {}; renderStartup(); break;
           case "hi.undo": case "hi.undoAll": host("hi.load"); break;
+          case "lf.find": closeLeftovers(); break;
+          case "lf.clean": if (lf.id) openLeftovers(lf.id); break;
           case "sx.open": sx.measuring = false; renderStorage(); break;
           case "rp.load": reportWait(false); break;
           case "rp.copy": reportCopied(false); break;

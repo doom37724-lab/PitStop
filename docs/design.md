@@ -130,3 +130,25 @@ Exact colours and fonts (to be shown to the owner), code layout, the known-apps 
 - **Uninstalling PitStop keeps the undo history and settings** unless the owner says No. A silent uninstall always keeps them. Only the screen's cache (the `WebView2` folder) is always removed.
 - Versions up to 0.3.1 told the uninstaller to delete everything, and an update adds to that old list instead of replacing it. So the uninstaller moves the history to a folder next door (`PitStop.kept-<date>`) while it works, then puts it back. If it gets cut off halfway, the next install puts it back. If the history can't be moved, the uninstall stops.
 - Each installer comes with a checksum file. The build stops when a package has a known security problem.
+
+# Version 0.4 (in progress): job 1, what an uninstaller left behind
+
+## What the owner sees
+- After PitStop sees that an app is really gone, it offers to **look for what it left behind**. History has the same button on each "Removed" entry. Looking changes nothing.
+- The list shows each leftover with its size and why PitStop thinks it's the app's: the folder it was installed in, its folders in AppData (Roaming, Local, LocalLow) and ProgramData, shortcuts in the Start menu and on the desktop that now lead nowhere, and startup entries whose program is gone. **Nothing is ticked.**
+- Ticked folders and shortcuts go to the **Recycle Bin**, as one undoable History entry. Startup entries are only **switched off**, with the same switch the Startup screen uses. Settings in Windows' registry are left alone.
+- Folders that may hold game saves or the owner's own files are marked, and so are names PitStop is "Not sure" about. The confirm box repeats those warnings.
+- Leftovers that need admin rights (Program Files, ProgramData, the Start menu and desktop for everyone) are shown but can't be ticked; the owner can remove them in File Explorer.
+
+## How it decides (builder's calls, for the owner to check)
+- **Just before the uninstaller runs,** PitStop notes the app's name, maker, install folder, and the shortcuts and startup entries that lead into that folder. Without that note (an uninstall from before 0.4) it won't look.
+- **Names must match exactly** once spaces and dots are ignored ("Orbit Paint" = "OrbitPaint" = "orbit-paint"). A name shorter than 4 letters, or a common word ("Updater", "Cache", "Launcher"…), never matches. A name of 4 or 5 letters is "Not sure".
+- **Never offered:** a maker's own folder (only the app's folder inside it), a folder many apps share (AppData itself, Program Files, Common Files, ProgramData, Windows, user folders, the desktop, a drive), another person's folder, a folder another installed app is in or uses for a startup entry, a folder named after another installed app or after the maker of another installed app, and anything with a folder link (junction or symbolic link) in it.
+- **Not sure:** another installed app has a similar name (a newer version, a beta); the install folder's name isn't the app's whole name ("Tools", "Application", the maker's name); a folder found only by part of the app's name ("Toolkit" for "Seagate Toolkit", unless it's inside the maker's folder); a shortcut or startup entry PitStop didn't see working before the uninstall.
+- **Can't tell = left alone:** a folder PitStop can't look all the way into (no access, or more than 200,000 files), a folder reached through a link, a name ending in a dot or space.
+- **The Recycle Bin must be able to take it:** PitStop reads (never changes) the Recycle Bin's size limit for the drive. A folder bigger than that, or on a drive whose bin is off, is shown but can't be ticked, because Windows would otherwise offer to delete it for good. If the limit can't be read, PitStop uses the smallest Windows default, 5% of the drive.
+- **Marks:** folders in AppData\LocalLow, and AppData folders of an app installed in a Steam library or a Games folder, are marked "may hold saves"; other AppData folders are marked "settings".
+- **Startup entries for everyone on the PC** need admin rights to switch off, so they're shown but left for the Startup screen.
+- **A pick goes stale:** if how sure PitStop is about something, or its mark, changed since the owner looked, it isn't moved; PitStop says to look again.
+- **It won't look at all** if the app, or an app with the same name, is installed again.
+- **Right before moving,** it looks again from the start and only moves what it still offers. Each folder is moved on its own: the folder it's in is held open, the folder itself must not be a link, and it's walked once more for links. If the folder changed while PitStop was looking (it was swapped or became a link), it's left. Putting a folder back works like a file: it goes back whole, next to a new one with the same name if the app was installed again ("(restored)", then "(restored 2)" and so on).

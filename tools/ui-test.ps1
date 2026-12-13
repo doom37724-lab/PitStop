@@ -4,7 +4,7 @@
 #  - a made-up app "PitStop Test App" (installed into the test folder, then removed with one-click Uninstall),
 #  - three made-up "old" files in %TEMP%\PitStopUITest (recycled, then restored).
 # Uses its own data folder, so your real PitStop history and settings are not touched.
-# It opens a window, and it refuses to start while your own PitStop is running (close that one first).
+# Your own PitStop can stay open: the test copy runs beside it.
 # Run: powershell -ExecutionPolicy Bypass -File tools\ui-test.ps1
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
@@ -18,8 +18,6 @@ $approved = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApp
 . (Join-Path $PSScriptRoot "common.ps1")
 $builds = Join-Path $repo "src\PitStop.App\bin"; $dummies = Join-Path $repo "tests\PitStopDummy\bin"
 # only copies started from this repo's build folder are ours to stop; any other one is somebody's real PitStop
-$others = @(Get-Process PitStop -ErrorAction SilentlyContinue | Where-Object { -not (Test-InFolder $_.Path $builds) })
-if ($others.Count) { "Stopped, nothing was changed: your own PitStop is running. Right-click its icon by the clock, choose Quit PitStop, then run this again."; exit 1 }
 function Stop-Ours($name, $folder) { Get-Process $name -ErrorAction SilentlyContinue | Where-Object { Test-InFolder $_.Path $folder } | Stop-Process }
 Stop-Ours PitStop $builds
 Stop-Ours PitStopDummy $dummies
@@ -39,6 +37,10 @@ $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "C:\Program Files 
 Start-Process (Join-Path $repo "tests\TestApp\bin\PitStopTestApp-Setup.exe") -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /DIR=`"$work\apps\PitStopTestApp`"" -Wait
 $testKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{3C1F7A52-9B0E-4D6A-8E21-7F5B0C9D1A44}_is1"
 "Test app installed: " + (Test-Path $testKey)
+# what the made-up app will leave behind: a file in its own folder, a folder in AppData, and a desktop shortcut
+$left = "$env:APPDATA\PitStop Test App"; $link = Join-Path ([Environment]::GetFolderPath("Desktop")) "PitStop Test App.lnk"
+New-Item -ItemType Directory -Force $left | Out-Null; Set-Content "$left\settings.ini" "made up"; Set-Content "$work\apps\PitStopTestApp\made-later.log" "made up"
+$sc = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $sc.TargetPath = "$work\apps\PitStopTestApp\readme.txt"; $sc.Save()
 # made-up startup entry
 New-ItemProperty -Path $run -Name "PitStopTest-UI" -Value "`"$dummy`" --from-startup" -PropertyType String -Force | Out-Null
 # memory-hungry dummy app
@@ -55,6 +57,7 @@ Remove-Item Env:PITSTOP_DATA_DIR, Env:PITSTOP_SHOTS, Env:PITSTOP_TEST_JS
 "Test files back in place: " + (@(Get-ChildItem "$work\old" -File).Count -eq 3)
 $sw = (Get-ItemProperty $approved -ErrorAction SilentlyContinue)."PitStopTest-UI"
 "Test startup entry switched back on: " + (($null -eq $sw) -or (($sw[0] -band 1) -eq 0))
+"Leftovers put back by Undo everything: " + ((Test-Path "$left\settings.ini") -and (Test-Path "$work\apps\PitStopTestApp\made-later.log") -and (Test-Path $link))
 "Test app removed by one-click uninstall: " + (-not (Test-Path $testKey) -and -not (Test-Path "$work\apps\PitStopTestApp\readme.txt"))
 "Dummy app reopened by Back to normal: " + [bool](Get-Process PitStopDummy -ErrorAction SilentlyContinue)
 
@@ -63,5 +66,6 @@ Stop-Ours PitStopDummy $dummies
 Remove-ItemProperty -Path $run -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path $approved -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
 if (Test-Path $testKey) { $u = (Get-ItemProperty $testKey).UninstallString.Trim('"'); Start-Process $u -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES" -Wait }
+Remove-Item $left, $link -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 "Tidied up."

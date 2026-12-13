@@ -121,6 +121,19 @@
     await until(() => !sx.measuring && sx.level && !document.querySelector(".sx-un"), 60000, "storage refreshed without the app");
     await shot("11k-after-uninstall");
 
+    // ---- What the test app left behind: only its own three made-up things, then Undo everything puts them back ----
+    await confirmYes("11l-leftovers-offer");
+    await until(() => lf.scan && document.querySelector(".lf-one, .empty"), 60000, "leftovers");
+    const ours = lf.scan.items.filter(i => /PitStop ?Test ?App/i.test(i.name) && /PitStop ?Test ?App/i.test(i.path) && !i.blocked);
+    log("leftovers found: " + lf.scan.items.map(i => `${i.kind} ${i.name}${i.sure ? "" : " (not sure)"}${i.blocked ? " (can't be ticked)" : ""}`).join(", "));
+    await shot("11m-leftovers");
+    if (ours.length !== 3 || lf.scan.items.length !== 3) throw new Error("expected exactly the test app's 3 leftovers");
+    document.querySelectorAll(".lf-one").forEach(b => { if (ours.some(i => i.id === b.dataset.id)) tick(b); });
+    el("lfGo").click();
+    await confirmYes("11n-leftovers-confirm");
+    log("leftovers: " + await waitToast());
+    await shot("11o-leftovers-done");
+
     // ---- History: undo everything ----
     await go("history");
     await until(() => document.querySelector(".hist"), 20000, "history list");

@@ -88,6 +88,15 @@ public sealed partial class InstalledApps(History history) : IUndoer
         SideBySide.Any(s => name.Contains(s, StringComparison.OrdinalIgnoreCase))
         || SideBySideWords.Any(w => Regex.IsMatch(name, $@"\b{w}\b", RegexOptions.IgnoreCase));
 
+    /// <summary>
+    /// Notes the app's folders, shortcuts and startup entries just before its uninstaller runs (so PitStop can later look for
+    /// what it left behind). Set by the app; null = nothing is noted.
+    /// </summary>
+    public Func<InstalledApp, AppSnapshot?>? TakeSnapshot { get; set; }
+
+    /// <summary>The list as it is now, for looking only: unlike <see cref="List"/> it doesn't count as what the owner was shown.</summary>
+    public List<InstalledApp> ListOnly() => ReadList();
+
     public List<InstalledApp> List()
     {
         var list = ReadList();
@@ -210,7 +219,9 @@ public sealed partial class InstalledApps(History history) : IUndoer
         try
         {
             var others = ReadList().Where(a => a.Group == app.Group).Select(a => a.Id).ToList();
-            var change = history.Begin(ChangeKind, title, lines, new { app.Id, app.Name, app.Version, plan.How, app.Group, Others = others });
+            AppSnapshot? before = null;
+            try { before = TakeSnapshot?.Invoke(app); } catch { }   // noting is a help, never a reason not to uninstall
+            var change = history.Begin(ChangeKind, title, lines, new { app.Id, app.Name, app.Version, plan.How, app.Group, Others = others, Before = before });
             UninstallResult Failed(string note) => new(history.Finish(change.Id, ChangeState.Failed, note), false, false, note);
             ProcessTree tree;
             try { tree = StartUninstaller(app, plan); }

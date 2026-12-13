@@ -182,6 +182,18 @@
     id("mYes").click(); await tickNow(); same(last("hi.undo").id, n, `History, ${kind}: the exact change is sent`);
     say({ type: "hi.result", ok: false, note: n, items: [c] });
 
+    // what a removed app left behind
+    say({ type: "hi.list", items: [change(n, { id: "u" + n, state: "CannotUndo", canUndo: false, label: "Removed", leftovers: true })] });
+    document.querySelector(".hi-left").click(); same(last("lf.find").id, "u" + n, `Leftovers, ${kind}: the exact change is sent`);
+    const left = (more = {}) => ({ id: "f:" + path, kind: "Folder", name: n, path, size: n, why: n, sure: false, mark: "saves", markNote: n, blocked: null, ...more });
+    say({ type: "lf.list", id: "u" + n, scan: { app: n, refusal: null, items: [left(), left({ id: "s:" + n, kind: "Startup", blocked: n })], leftAlone: [{ name: n, path, why: n }] } });
+    all("#hiBody details").forEach(d => d.open = true); check(`Leftovers, ${kind}`, n);
+    flip(document.querySelector(".lf-one"), true); id("lfGo").click(); check(`Leftovers confirm, ${kind}`, n);
+    id("mYes").click(); await tickNow(); same(last("lf.clean").ids, ["f:" + path], `Leftovers, ${kind}: the exact item is sent`);
+    say({ type: "lf.done", id: "u" + n, moved: 1, size: n, startupOff: false, skipped: [{ name: n, why: n }], scan: { app: n, refusal: n, items: [], leftAlone: [] } });
+    check(`Leftovers done, ${kind}`, n);
+    id("lfBack").click();
+
     open("settings"); say(settings(n)); check(`Settings, ${kind}`, n);
     id("seReport")?.click(); say({ type: "rp.show", text: n }); check(`Test report, ${kind}`, n); id("rpClose")?.click();
     say({ type: "error", text: n, op: "x" }); check(`Error note, ${kind}`, n);
@@ -230,6 +242,73 @@
     same(asked("ap.load"), loads + 1, "after a refusal the list is read again"); loads++;
     say({ type: "ap.gone" });
     same(asked("ap.load"), loads + 1, "and also when an opened uninstaller has finished");
+  });
+
+  // ---------- 5b. what a removed app left behind ----------
+  await test("leftovers", async () => {
+    const asked = t => sent.filter(m => m.type === t).length;
+    open("history");
+    const removed = change("Removed Foo", { id: "u1", state: "CannotUndo", canUndo: false, label: "Removed", leftovers: true });
+    say({ type: "hi.list", items: [removed, change("Moved 2 files"), change("Removed Bar", { id: "u2", state: "CannotUndo", canUndo: false, label: "Removed", leftovers: false })] });
+    same(all(".hi-left").map(b => b.dataset.id), ["u1"], "only a removal PitStop noted first offers to look for leftovers");
+    document.querySelector(".hi-left").click();
+    same(last("lf.find").id, "u1", "looking asks PitStop about that one removal");
+    say({ type: "hi.list", items: [removed] });
+    ok(!document.querySelector("#hiBody .hist"), "the history list doesn't replace the leftovers panel while it's open");
+    const item = (id, kind, more = {}) => ({ id, kind, name: id, path: "C:\\Made up\\" + id, size: "5 MB", why: "Made up.", sure: true, mark: null, markNote: null, blocked: null, ...more });
+    const items = [item("f:Foo", "Folder", { sure: false, mark: "saves", markNote: "May hold game saves." }), item("f:Foo.lnk", "Shortcut"), item("s:Run|Foo", "Startup"),
+      item("f:Program Files Foo", "Folder", { blocked: "Moving it needs admin rights, so PitStop leaves it." })];
+    say({ type: "lf.list", id: "other", scan: { app: "Other", refusal: null, items: [], leftAlone: [] } });
+    ok(!/Other/.test(id("hiBody").textContent), "an answer about another removal isn't shown");
+    say({ type: "lf.list", id: "u1", scan: { app: "Foo", refusal: null, items, leftAlone: [{ name: "Common", path: "C:\\Made up\\Common", why: "Shared." }] } });
+    same([all(".lf-one").length, all(".lf-one").filter(b => b.checked).length, id("lfGo").disabled], [3, 0, true], "nothing is ticked for you, and what needs admin rights can't be ticked");
+    ok(/admin rights/.test(id("hiBody").textContent) && /Not sure/.test(id("hiBody").textContent) && /May hold saves/.test(id("hiBody").textContent), "unsure, saves and admin are all shown");
+    ok(/left alone/.test(id("hiBody").textContent), "what PitStop left alone is listed too");
+    const box = n => all(".lf-one").find(b => b.dataset.id === n);
+    flip(box("f:Foo"), true); flip(box("s:Run|Foo"), true);
+    const before = asked("lf.clean");
+    id("lfGo").click();
+    const t = id("mBody").textContent;
+    ok(/game saves/.test(t) && /isn't sure/.test(t) && /switched off/.test(t) && /Recycle Bin/.test(t), "the confirm box warns about saves and unsure picks and says what happens", t);
+    id("mNo").click(); await tickNow();
+    same(asked("lf.clean"), before, "saying no sends nothing");
+    id("lfGo").click(); id("mYes").click(); await tickNow();
+    same([last("lf.clean").id, last("lf.clean").ids], ["u1", ["f:Foo", "s:Run|Foo"]], "saying yes sends exactly the ticked ones");
+    say({ type: "lf.done", id: "u1", moved: 1, size: "5 MB", startupOff: true, skipped: [], scan: { app: "Foo", refusal: null, items: [items[1]], leftAlone: [] } });
+    same([all(".lf-one").length, all(".lf-one").filter(b => b.checked).length], [1, 0], "afterwards the panel shows what's left, unticked");
+    say({ type: "lf.list", id: "u1", scan: { app: "Foo", refusal: "PitStop didn't note Foo's folders.", items: [], leftAlone: [] } });
+    ok(/didn't note/.test(id("hiBody").textContent) && !id("lfGo"), "a refusal is shown, with nothing to tick");
+    const loads = asked("hi.load"); id("lfBack").click();
+    same(asked("hi.load"), loads + 1, "Back reads the history again");
+    say({ type: "hi.list", items: [removed] });
+    ok(!!document.querySelector("#hiBody .hist"), "and shows it");
+
+    // ticking keeps your place; the confirm box says where each one is, and that settings start fresh
+    document.querySelector(".hi-left").click();
+    const withSettings = [...items, item("f:FooSettings", "Folder", { mark: "settings", markNote: "Its settings." })];
+    say({ type: "lf.list", id: "u1", scan: { app: "Foo", refusal: null, items: withSettings, leftAlone: [] } });
+    const first = box("f:Foo"); flip(first, true); flip(box("f:FooSettings"), true);
+    ok(box("f:Foo") === first && !id("lfGo").disabled && /2 things ticked/.test(id("lfCount").textContent), "a tick only updates the count and the button");
+    id("lfGo").click();
+    const t2 = id("mBody").textContent;
+    ok(/C:\\Made up\\f:Foo/.test(t2) && /starts fresh/.test(t2), "the confirm box says where each folder is and that settings start fresh", t2);
+    id("mNo").click(); await tickNow();
+
+    // "Undo everything" pressed beside the leftovers panel: the history list comes back afterwards
+    say({ type: "hi.list", items: [removed, change("Moved 2 files")] });
+    ok(!id("hiUndoAll").disabled, "Undo everything can be pressed");
+    id("hiUndoAll").click(); id("mYes").click(); await tickNow();
+    say({ type: "hi.list", items: [removed] });
+    ok(!!document.querySelector("#hiBody .hist"), "after undoing everything the history list shows, not a spinner");
+  });
+  await test("leftovers after an uninstall", async () => {
+    open("cleanup");
+    say({ type: "ap.done", ok: true, removed: true, note: "Foo is removed.", leftovers: true, change: change("Removed Foo", { id: "u9", state: "CannotUndo", canUndo: false, label: "Removed", leftovers: true }) });
+    await new Promise(r => setTimeout(r, 3300));
+    ok(!id("modal").hidden && /left behind/.test(id("mTitle").textContent), "after a removal PitStop offers to look for leftovers", id("mTitle").textContent);
+    id("mYes").click(); await tickNow();
+    ok(id("v-history").classList.contains("on") && last("lf.find").id === "u9", "saying yes opens History and looks for that app's leftovers");
+    open("history");
   });
 
   // ---------- 6. the test report box ----------

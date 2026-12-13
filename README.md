@@ -64,7 +64,7 @@ Needs the .NET 10 SDK and Inno Setup 6.
 dotnet test tests\PitStop.Core.Tests
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1   # makes dist\PitStop-Setup-*.exe and its checksum
 ```
-`tools\ui-test.ps1` clicks through every screen in the developer build, using only a dummy app, a made-up startup entry and made-up files. Close your own PitStop first.
+`tools\ui-test.ps1` clicks through every screen in the developer build, using only a dummy app, a made-up startup entry and made-up files.
 Installing without questions needs `/ALLUSERS` or `/CURRENTUSER`.
 `tests\installer\run.ps1` tests installing, updating and uninstalling with a throwaway copy that never touches the real PitStop.
 

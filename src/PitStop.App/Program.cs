@@ -43,10 +43,15 @@ static class Program
         }
         catch (Exception ex) { ErrorLog.Shared.Add("moving from the just-for-me copy", ex); }
 
+        string name = "PitStop";
+#if DEBUG
+        // the click-through test has its own data folder: let it run beside the owner's own PitStop
+        if (Environment.GetEnvironmentVariable("PITSTOP_DATA_DIR") is { Length: > 0 }) name = "PitStopTest";
+#endif
         // Only one PitStop at a time: opening it again just brings the running one to the front.
         bool startHidden = args.Any(a => a.Equals("--clock", StringComparison.OrdinalIgnoreCase)); // used by "start with Windows"
-        using var single = new Mutex(true, @"Local\PitStop.SingleInstance", out bool first);
-        using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PitStop.Show");
+        using var single = new Mutex(true, $@"Local\{name}.SingleInstance", out bool first);
+        using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\{name}.Show");
         if (!first)
         {
             // a second "start with Windows" copy stays quiet; opening PitStop again brings the running one to the front

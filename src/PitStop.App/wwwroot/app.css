@@ -276,6 +276,7 @@ select { font: inherit; color: var(--text); background: var(--panel-2); border: 
 .card.slim { padding: 12px 18px; }
 .card.slim .card-h { margin: 0; }
 #clBody .card + .card, #clPane .card + .card, #clPane .card + .bar-actions { margin-top: 12px; }
+#hiBody .card + .card, #hiBody .card + .bar-actions { margin-top: 12px; }
 .danger-note { border-color: rgba(255, 79, 79, .35); background: rgba(255, 79, 79, .06); color: #f3c4c4; }
 .btn.danger { background: var(--hot); color: #fff; }
 .hotword { color: #ff7b7b; }

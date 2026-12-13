@@ -19,6 +19,7 @@ sealed class Bridge
     readonly Startup _startup;
     readonly Cleanup _cleanup;
     readonly InstalledApps _apps;
+    readonly Leftovers _leftovers;
     readonly SystemCleanupRecord _system;
     readonly Func<AppSettings> _getSettings;
     readonly Func<Func<AppSettings, AppSettings>, AppSettings> _updateSettings;
@@ -65,8 +66,11 @@ sealed class Bridge
         _cleanup = new Cleanup(_history) { OlderFolders = () => _getSettings().DuplicateFolders };
         _apps = apps?.Invoke(_history) ?? new InstalledApps(_history);
         _apps.Updated += UninstallerEnded;
+        _leftovers = new Leftovers(_history, _startup, _apps.ListOnly);
+        // made-up apps in the tests aren't noted: that would read this PC's real Start menu and startup list
+        if (apps is null) _apps.TakeSnapshot = _leftovers.Snapshot;
         _system = new SystemCleanupRecord(_history);
-        _history.Register(_game); _history.Register(_startup); _history.Register(_cleanup); _history.Register(_apps); _history.Register(_system);
+        _history.Register(_game); _history.Register(_startup); _history.Register(_cleanup); _history.Register(_apps); _history.Register(_system); _history.Register(_leftovers);
     }
 
     /// <summary>An uninstaller the owner was clicking through has ended (this comes from a background thread): bring the screens up to date.</summary>
@@ -75,7 +79,7 @@ sealed class Bridge
         bool removed = c.Label == InstalledApps.Removed;
         if (removed) _storage.Forget();
         Send("hi.list", new { items = HistoryView() });
-        if (removed) Send("ap.gone", new { });
+        if (removed) Send("ap.gone", new { changeId = c.Id, leftovers = Leftovers.CanLook(c) });
     }
 
     void Send(string type, object payload)
@@ -326,7 +330,8 @@ sealed class Bridge
                     var r = _apps.Remove(id);
                     long freed = Math.Max(0, FreeSpaceAll() - freeBefore);
                     if (r.Removed) _storage.Forget();
-                    Send("ap.done", new { ok = r.Ok, removed = r.Removed, id, note = r.Note + (r.Removed && freed > 0 ? $" About {Explain.Bytes(freed)} is free again." : ""), change = ChangeView(r.Change) });
+                    Send("ap.done", new { ok = r.Ok, removed = r.Removed, id, note = r.Note + (r.Removed && freed > 0 ? $" About {Explain.Bytes(freed)} is free again." : ""), change = ChangeView(r.Change),
+                        leftovers = Leftovers.CanLook(r.Change) });
                 }, "Another app is still being removed. Try again when it's done.", type);
                 break;
             }
@@ -382,6 +387,27 @@ sealed class Bridge
             case "hi.load":
                 Send("hi.list", new { items = HistoryView() });
                 break;
+            // ---------- what a removed app left behind (look first; only what the owner ticks, after a confirm box) ----------
+            case "lf.find":
+            {
+                var id = m.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
+                Send("lf.list", new { id, scan = LeftoversView(_leftovers.Find(id)) });
+                break;
+            }
+            case "lf.clean":
+            {
+                var id = m.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
+                var ids = Strings(m, "ids");
+                OneAtATime(_changeGate, () =>
+                {
+                    // Leftovers looks again first and only touches what it still offers now: the page can't name any other path
+                    var r = _leftovers.Clean(id, ids, _owner());
+                    if (r.Moved > 0) _storage.Forget();
+                    Send("lf.done", new { id, moved = r.Moved, size = Explain.Bytes(r.Bytes), startupOff = r.StartupChange is not null,
+                        skipped = r.Skipped.Select(x => new { name = x.name, why = x.why }), scan = LeftoversView(r.Scan) });
+                });
+                break;
+            }
             case "hi.undo":
             {
                 var id = m.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
@@ -573,7 +599,15 @@ sealed class Bridge
     static object? ChangeView(Change? c) => c is null ? null : new
     {
         c.Id, when = c.When.ToString("ddd d MMM, h:mm tt"), c.Kind, c.Title, c.Lines, state = c.State.ToString(), c.Label, c.Note, c.CanUndo,
-        undoneAt = c.UndoneAt?.ToString("ddd d MMM, h:mm tt"),
+        undoneAt = c.UndoneAt?.ToString("ddd d MMM, h:mm tt"), leftovers = Leftovers.CanLook(c),
+    };
+
+    static object LeftoversView(LeftoverScan s) => new
+    {
+        app = s.AppName, refusal = s.Refusal,
+        items = s.Items.Select(i => new { i.Id, kind = i.Kind, name = i.Name, path = i.Path, size = i.Bytes is { } b ? (i.Partial ? "at least " : "") + Explain.Bytes(b) : "size unknown",
+            why = i.Why, sure = i.Sure, mark = i.Mark, markNote = i.MarkNote, blocked = i.Blocked }),
+        leftAlone = s.LeftAlone.Select(a => new { name = a.Name, path = a.Path, why = a.Why }),
     };
 
     sealed class ThrottledFiles(Action<(long files, string where)> send) : IProgress<(long files, string where)>

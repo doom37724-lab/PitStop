@@ -188,7 +188,8 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         return exe > 0 ? cmd[..(exe + 4)] : cmd.Split(' ')[0];
     }
 
-    static string? ShortcutTarget(string lnk)
+    /// <summary>Where a .lnk shortcut leads, or null when Windows can't say.</summary>
+    internal static string? ShortcutTarget(string lnk)
     {
         try
         {

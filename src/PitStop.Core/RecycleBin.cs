@@ -2,11 +2,16 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using PitStop.Core.Native;
 
 namespace PitStop.Core;
 
-/// <summary>One file PitStop moved to the Recycle Bin, and where it sits there (so it can be put back).</summary>
-public sealed record BinEntry(string Original, string BinData, string BinInfo, long Size);
+/// <summary>One file (or, since 0.4, one folder) PitStop moved to the Recycle Bin, and where it sits there (so it can be put back).</summary>
+public sealed record BinEntry(string Original, string BinData, string BinInfo, long Size)
+{
+    /// <summary>True for a whole folder. Older histories don't have it, so false means a file.</summary>
+    public bool Folder { get; init; }
+}
 
 /// <summary>
 /// Moves files to the Recycle Bin (never permanent), finds them there again, and puts them back.
@@ -33,10 +38,47 @@ public static class RecycleBin
         try
         {
             var root = Path.GetPathRoot(Path.GetFullPath(path));
-            return root is { Length: 3 } && new DriveInfo(root).DriveType == DriveType.Fixed;
+            return root is { Length: 3 } && new DriveInfo(root).DriveType == DriveType.Fixed && !OffByPolicy(Microsoft.Win32.Registry.CurrentUser) && !OffByPolicy(Microsoft.Win32.Registry.LocalMachine);
         }
         catch { return false; }
     }
+
+    /// <summary>Some PCs (a school's or a company's) are set to skip the Recycle Bin: deleting is for good there.</summary>
+    internal static bool OffByPolicy(Microsoft.Win32.RegistryKey root)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        using var key = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer");
+        return key?.GetValue("NoRecycleFiles") is int n && n != 0;
+    }
+
+    /// <summary>
+    /// How big a single item the Recycle Bin on this path's drive takes, in bytes. Anything bigger can't go to the bin, and
+    /// Windows would offer to delete it for good instead. 0 = this drive has no Recycle Bin, or it's set to delete for good.
+    /// Read-only look at the bin's own settings; if they can't be read, the smallest Windows default (5% of the drive) is used.
+    /// Null only where there's no Windows (the tests).
+    /// </summary>
+    public static long? RoomFor(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        if (!CanRecycle(path)) return 0;
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(path))!;
+            long total = new DriveInfo(root).TotalSize;
+            var name = new StringBuilder(64);
+            if (GetVolumeNameForVolumeMountPointW(root, name, name.Capacity) && name.ToString() is var v
+                && v.IndexOf('{') is var a and >= 0 && v.IndexOf('}') is var b && b > a)
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + v[a..(b + 1)]);
+                if (key?.GetValue("NukeOnDelete") is int nuke && nuke != 0) return 0;
+                if (key?.GetValue("MaxCapacity") is int mb && mb > 0) return (long)mb * 1024 * 1024;
+            }
+            return total / 20;
+        }
+        catch { return 0; }     // can't tell: treat it as no room, so nothing is moved that Windows might delete for good
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder name, int size);
 
     /// <summary>
     /// Move files to the Recycle Bin. Returns the ones that really landed there (found again in the bin).
@@ -92,6 +134,61 @@ public static class RecycleBin
         return (moved, skipped);
     }
 
+    /// <summary>
+    /// Move whole folders to the Recycle Bin, one at a time, as safely as files: the folder it's in is held open (so it can't be
+    /// swapped for a link), the folder itself must not be a link or inside a folder PitStop never touches, and lastLook gets a
+    /// final say right before the move (null = go ahead, otherwise why not). If Windows moves only part of a folder (a file in
+    /// it was in use), what did move is still returned, so it can be put back.
+    /// </summary>
+    public static (List<BinEntry> moved, List<(string path, string why)> skipped) RecycleFolders(IEnumerable<string> folders, nint owner = 0,
+        IReadOnlyCollection<TrustedRoot>? roots = null, Func<string, string?>? lastLook = null)
+    {
+        var moved = new List<BinEntry>();
+        var skipped = new List<(string, string)>();
+        var sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in folders.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Directory.Exists(p)) { skipped.Add((p, "It's already gone.")); continue; }
+            if (!CanRecycle(p)) { skipped.Add((p, "Its drive has no Recycle Bin, so PitStop won't touch it.")); continue; }
+            var started = DateTime.UtcNow.AddSeconds(-2);
+            string real;
+            var (r, why, hold) = PathGuard.CheckFile(p, roots);     // holds the folder it's in; the folder itself must not be a link
+            using (hold)
+            {
+                if (why is not null) { skipped.Add((p, why == "It's a shortcut to another file, not a file itself, so PitStop left it alone." ? "It's a link to another place, so PitStop left it alone." : why)); continue; }
+                real = r!;
+                if (!Directory.Exists(real)) { skipped.Add((p, "It's not a folder any more, so PitStop left it alone.")); continue; }
+                if (!CanRecycle(real)) { skipped.Add((p, "Its drive has no Recycle Bin, so PitStop won't touch it.")); continue; }
+                if (PathGuard.IsProtected(real)) { skipped.Add((p, "It's really a Windows, program or other person's folder, so PitStop won't touch it.")); continue; }
+                if (!sent.Add(real)) { skipped.Add((p, "It's the same folder as another one you picked.")); continue; }
+                // the last look can take a while in a big folder: the folder must still be the same one, and still not a link, after it
+                var before = FileIdentity.Read(real)?.Key;
+                if (lastLook?.Invoke(real) is { } no) { skipped.Add((p, no)); continue; }
+                if (before is null || FileIdentity.IsLink(real) || FileIdentity.Read(real)?.Key != before)
+                { skipped.Add((p, "It changed while PitStop was looking at it, so PitStop left it alone.")); continue; }
+                ToBin([real], owner);
+            }
+            if (!Directory.Exists(real))
+            {
+                if (FindInBin([real], started).TryGetValue(real, out var e)) moved.Add(e);
+                // Windows asks before it deletes anything for good (a folder too big for the Recycle Bin); say so plainly
+                else skipped.Add((p, "It's gone from its place, but PitStop couldn't find it in the Recycle Bin. If Windows asked whether to delete it for good and you said yes, it can't be put back."));
+                continue;
+            }
+            // still there: nothing moved, or only part of it (Windows may also have put the moved part in the bin under the folder's own name)
+            var part = FindInBinWhere(o => o.Equals(real, StringComparison.OrdinalIgnoreCase) || IsInside(o, real), [Path.GetPathRoot(real)!], started);
+            moved.AddRange(part.Values);
+            skipped.Add((p, part.Count == 0 ? "Something in it is in use, so Windows didn't move it." : $"Something in it is in use, so Windows only moved part of it ({part.Count} item{(part.Count == 1 ? "" : "s")})."));
+        }
+        return (moved, skipped);
+    }
+
+    static bool IsInside(string path, string folder)
+    {
+        var f = Path.TrimEndingDirectorySeparator(folder);
+        return path.Length > f.Length + 1 && path.StartsWith(f, StringComparison.OrdinalIgnoreCase) && path[f.Length] == '\\';
+    }
+
     static void ToBin(List<string> files, nint owner)
     {
         var op = new SHFILEOPSTRUCT
@@ -119,9 +216,10 @@ public static class RecycleBin
                     problems.Add($"{Path.GetFileName(e.Original)}: its place in the Recycle Bin looks wrong, so PitStop left it alone.");
                     continue;
                 }
-                if (!File.Exists(e.BinData))
+                bool there = e.Folder ? Directory.Exists(e.BinData) : File.Exists(e.BinData);
+                if (!there)
                 {
-                    if (File.Exists(e.Original)) { n++; continue; } // put back already (e.g. from the Recycle Bin window)
+                    if (e.Folder ? Directory.Exists(e.Original) : File.Exists(e.Original)) { n++; continue; } // put back already (e.g. from the Recycle Bin window)
                     problems.Add($"{Path.GetFileName(e.Original)}: no longer in the Recycle Bin (it may have been emptied).");
                     continue;
                 }
@@ -132,16 +230,21 @@ public static class RecycleBin
                     continue;
                 }
                 // Check the part of the path that's still there before making missing folders, then the whole folder, and hold it during the move.
+                if (e.Folder && (File.GetAttributes(e.BinData) & FileAttributes.ReparsePoint) != 0 && FileIdentity.IsLink(e.BinData))
+                {
+                    problems.Add($"{Path.GetFileName(e.Original)}: in the Recycle Bin it's now a link to another place, so PitStop left it there.");
+                    continue;
+                }
                 var dir = Path.GetDirectoryName(Path.GetFullPath(e.Original))!;
-                var there = dir;
-                while (!Directory.Exists(there) && Path.GetDirectoryName(there) is { } up) there = up;
+                var exists = dir;
+                while (!Directory.Exists(exists) && Path.GetDirectoryName(exists) is { } up) exists = up;
                 string? real, why; SafeFileHandle? hold;
-                (real, why, hold) = PathGuard.CheckFolder(there, roots);
+                (real, why, hold) = PathGuard.CheckFolder(exists, roots);
                 using (hold)
-                    if (why is null && there != dir)
+                    if (why is null && exists != dir)
                     {
                         // a whole folder can be missing: judge where the file would end up, not just the part that exists
-                        if (PathGuard.IsProtected(Path.Combine(real!, Path.GetRelativePath(there, dir)))) why = "protected";
+                        if (PathGuard.IsProtected(Path.Combine(real!, Path.GetRelativePath(exists, dir)))) why = "protected";
                         else Directory.CreateDirectory(dir);
                     }
                 if (why is null) (real, why, hold) = PathGuard.CheckFolder(dir, roots);
@@ -152,9 +255,29 @@ public static class RecycleBin
                     continue;
                 }
                 var target = Path.Combine(real!, Path.GetFileName(e.Original));
-                if (File.Exists(target))
-                    target = Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileNameWithoutExtension(target) + " (restored)" + Path.GetExtension(target));
-                File.Move(e.BinData, target);
+                if (e.Folder)
+                {
+                    // a folder is put back whole; if one with its name is there again (the app was installed again), next to it
+                    if (Directory.Exists(target) || File.Exists(target))
+                    {
+                        var basePath = target + " (restored)";
+                        target = basePath;
+                        for (int i = 2; (Directory.Exists(target) || File.Exists(target)) && i < 100; i++) target = $"{basePath[..^1]} {i})";
+                        if (Directory.Exists(target) || File.Exists(target)) { problems.Add($"{Path.GetFileName(e.Original)}: there are too many folders with its name there already, so it's still in the Recycle Bin."); continue; }
+                    }
+                    if (PathGuard.IsProtected(target)) { problems.Add($"{Path.GetFileName(e.Original)}: its old place is inside a folder PitStop never touches, so it's still in the Recycle Bin."); continue; }
+                    Directory.Move(e.BinData, target);
+                }
+                else
+                {
+                    if (File.Exists(target))
+                    {
+                        string folderOf = Path.GetDirectoryName(target)!, stem = Path.GetFileNameWithoutExtension(target), ext = Path.GetExtension(target);
+                        target = Path.Combine(folderOf, stem + " (restored)" + ext);
+                        for (int i = 2; (File.Exists(target) || Directory.Exists(target)) && i < 100; i++) target = Path.Combine(folderOf, $"{stem} (restored {i}){ext}");
+                    }
+                    File.Move(e.BinData, target);
+                }
                 try { File.Delete(e.BinInfo); } catch { }
                 n++;
             }
@@ -177,10 +300,16 @@ public static class RecycleBin
     public static Dictionary<string, BinEntry> FindInBin(IEnumerable<string> originals, DateTime deletedAfterUtc)
     {
         var want = new HashSet<string>(originals, StringComparer.OrdinalIgnoreCase);
+        if (want.Count == 0) return new(StringComparer.OrdinalIgnoreCase);
+        return FindInBinWhere(want.Contains, want.Select(p => Path.GetPathRoot(p)!), deletedAfterUtc);
+    }
+
+    /// <summary>Same, for every original path the test accepts, on the given drives. Finds folders as well as files.</summary>
+    static Dictionary<string, BinEntry> FindInBinWhere(Func<string, bool> wanted, IEnumerable<string> drives, DateTime deletedAfterUtc)
+    {
         var result = new Dictionary<string, BinEntry>(StringComparer.OrdinalIgnoreCase);
-        if (want.Count == 0) return result;
         string sid = WindowsIdentity.GetCurrent().User!.Value;
-        foreach (var root in want.Select(p => Path.GetPathRoot(p)!).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var root in drives.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var dir = Path.Combine(root, "$Recycle.Bin", sid);
             if (!Directory.Exists(dir)) continue;
@@ -189,11 +318,12 @@ public static class RecycleBin
                 var parsed = ParseInfo(info);
                 if (parsed is null) continue;
                 var (orig, size, when) = parsed.Value;
-                if (when < deletedAfterUtc || !want.Contains(orig)) continue;
+                if (when < deletedAfterUtc || !wanted(orig)) continue;
                 var data = Path.Combine(dir, "$R" + Path.GetFileName(info)[2..]);
-                if (!File.Exists(data)) continue;
+                bool folder = Directory.Exists(data);
+                if (!folder && !File.Exists(data)) continue;
                 if (!result.TryGetValue(orig, out var prev) || File.GetCreationTimeUtc(prev.BinInfo) < File.GetCreationTimeUtc(info))
-                    result[orig] = new BinEntry(orig, data, info, size);
+                    result[orig] = new BinEntry(orig, data, info, size) { Folder = folder };
             }
         }
         return result;
