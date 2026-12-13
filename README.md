@@ -36,9 +36,9 @@ Most "PC booster" apps hide what they change, show scary made-up numbers, and ca
 ## Installing
 1. Download `PitStop-Setup-x.y.z.exe` from [Releases](../../releases/latest). Everything it needs is included.
 2. Windows may say **"Windows protected your PC"**. That happens for any app without a paid code-signing certificate: click **More info → Run anyway**.
-3. Pick **Install for me only** (no admin password needed).
+3. Pick **For everyone on this PC**. Windows asks for admin rights, now and at every update. It's the safer choice: PitStop goes in Program Files, where other programs can't change its files. No admin password? Pick **Just for me**.
 
-**Updating?** Just run the new installer. Don't uninstall the old version first: version 0.3.1 and older delete your undo history when you uninstall them.
+**Updating?** Just run the new installer. If PitStop was installed just for you, pick **For everyone on this PC** once: it moves over by itself and keeps your undo history, settings and "start with Windows". Don't uninstall the old version first: version 0.3.1 and older delete your undo history when you uninstall them.
 
 **Uninstalling?** PitStop asks if you want to keep your undo history and settings. Keeping them is the normal choice, so you can still undo things if you install PitStop again.
 
@@ -65,6 +65,7 @@ dotnet test tests\PitStop.Core.Tests
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1   # makes dist\PitStop-Setup-*.exe and its checksum
 ```
 `tools\ui-test.ps1` clicks through every screen in the developer build, using only a dummy app, a made-up startup entry and made-up files. Close your own PitStop first.
+Installing without questions needs `/ALLUSERS` or `/CURRENTUSER`.
 `tests\installer\run.ps1` tests installing, updating and uninstalling with a throwaway copy that never touches the real PitStop.
 
 Made with C# (.NET 10), WinForms + WebView2, and Inno Setup. The logo was modelled with [Sculta](https://www.npmjs.com/package/sculta-3d).

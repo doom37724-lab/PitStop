@@ -14,6 +14,18 @@ static class Program
         if (args.Length > 0 && args[0].StartsWith("--admin", StringComparison.OrdinalIgnoreCase))
             return (int)(args.Length == 2 && args[0] == AdminTask.Flag ? AdminTask.RunHelper(args[1]) : AdminExit.UnknownJob);
 
+        // Started by the installer, as the owner and without admin rights, right after installing for everyone.
+        if (args.Length > 0 && args[0].Equals("--after-install", StringComparison.OrdinalIgnoreCase))
+        {
+            var moved = new JustMeCopy().Move();
+            if (args.Contains("--startup", StringComparer.OrdinalIgnoreCase)) Bridge.SetStartWithWindows(true);
+            return moved is MoveResult.NothingToDo or MoveResult.Moved ? 0 : 1;
+        }
+        // Still an old "just for me" copy? Then that didn't work at install time: try again, unless a PitStop is open
+        // (its uninstaller would refuse).
+        if (Mutex.TryOpenExisting(@"Local\PitStop.SingleInstance", out var open)) open.Dispose();
+        else try { new JustMeCopy().Move(); } catch (Exception ex) { ErrorLog.Shared.Add("moving from the just-for-me copy", ex); }
+
         // Only one PitStop at a time: opening it again just brings the running one to the front.
         bool startHidden = args.Any(a => a.Equals("--clock", StringComparison.OrdinalIgnoreCase)); // used by "start with Windows"
         using var single = new Mutex(true, @"Local\PitStop.SingleInstance", out bool first);

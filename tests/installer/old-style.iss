@@ -19,3 +19,9 @@ Source: "{#Src}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs create
 #ifndef DropOldLine
 Type: filesandordirs; Name: "{#DataDir}"
 #endif
+
+; like the real one, it takes its "start with Windows" entry along (only in the move test, with a made-up key)
+#ifdef RunKey
+[Registry]
+Root: HKCU; Subkey: "{#RunKey}"; ValueName: "{#AppName}"; Flags: uninsdeletevalue dontcreatekey
+#endif

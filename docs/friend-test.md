@@ -8,7 +8,7 @@ Best is one PC with **Windows 10** and one with **Windows 11**. PitStop hasn't b
 1. Download `PitStop-Setup-x.y.z.exe`.
 2. Optional: check the download. Open `PitStop-Setup-x.y.z.exe.sha256.txt` on the same page. Then open PowerShell in your Downloads folder and type `Get-FileHash .\PitStop-Setup-x.y.z.exe` (with the real version number). The two long codes must be the same. If they aren't, don't open the file: delete it and download it again.
 3. **"Windows protected your PC"** (blue box) is normal for an app without a paid certificate. Click **More info → Run anyway**.
-4. Pick **Install for me only**. It needs no admin password.
+4. Pick **For everyone on this PC** and say **Yes** to Windows. No admin password? Pick **Just for me**.
 5. **"Start PitStop with Windows"** is **not** ticked. Tick it only if you want the warnings about apps that hog your PC.
 
 ## Normal checklist (about 10 minutes)
@@ -21,6 +21,11 @@ Everything here can be undone.
 - [ ] **Cleanup:** tick one old installer and move it to the Recycle Bin. Undo it in **History**. The file is back.
 - [ ] Click **X**: the PitStop logo stays by the clock (maybe under the **^** arrow). Right-click it and check the menu.
 - [ ] Open PitStop from the Start menu: the same window comes back, not a second one.
+
+## Moving to the safer place (only if you had PitStop 0.3.2 or older)
+- [ ] Look at **History** and remember the list. Then run the new installer and pick **For everyone on this PC**.
+- [ ] **History** still shows the same list, and Windows **Settings → Apps** shows PitStop only once.
+- [ ] If PitStop started with Windows before, it still does after a restart.
 
 ## The admin prompt (Windows asks "Do you want to allow this app to make changes?")
 Only if **Startup** shows an app marked "Everyone on this PC". Pick one marked "Not needed".

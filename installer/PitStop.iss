@@ -1,12 +1,13 @@
 ; PitStop installer (Inno Setup 6). Build with: tools\build-installer.ps1
-; Installs just for the current user by default (no admin prompt); friends can pick "everyone" instead.
+; Asks every time: for everyone (recommended: Program Files, where normal programs can't change PitStop's files) or just for
+; me (no admin rights needed). Silent installs must say which: /ALLUSERS or /CURRENTUSER.
 
 ; These can be swapped with ISCC /D by tests\installer\run.ps1, so its throwaway copy never meets the real PitStop.
 #ifndef AppName
   #define AppName "PitStop"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.3.2"
+  #define AppVersion "0.3.3"
 #endif
 #ifndef AppIdValue
   #define AppIdValue "{{6E0C1B7A-5D2F-4C1E-9B5A-0F7C2D8E4A31}"
@@ -35,8 +36,12 @@ AppComments=Quick pit stop for your PC. Looks first, changes nothing until you p
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
+; ask again on an update, so a "just for me" PitStop can be moved to the safer place
+UsePreviousPrivileges=no
+; HKCU and {localappdata} are only used for the account that runs Setup; see ssPostInstall for the other case
+UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
@@ -55,6 +60,13 @@ SolidCompression=yes
 AppMutex={#MutexName}
 CloseApplications=yes
 
+[Messages]
+PrivilegesRequiredOverrideTitle=Install PitStop
+PrivilegesRequiredOverrideInstruction=Who is PitStop for?
+PrivilegesRequiredOverrideText1=For everyone is safer: Windows then stops other programs from changing PitStop's files. It asks for admin rights now and at every update.%n%nAlready have PitStop just for you? It moves over, with your undo history and settings.%n%nNo admin password? Choose "Just for me".
+PrivilegesRequiredOverrideAllUsersRecommended=For &everyone on this PC (recommended)
+PrivilegesRequiredOverrideCurrentUser=Just for &me
+
 [Tasks]
 ; not ticked for you: adding itself to startup is the owner's choice (it can also be switched on later in Settings)
 Name: "startup"; Description: "Start PitStop with Windows (it waits quietly by the clock and warns you when an app hogs your PC)"; Flags: unchecked
@@ -68,17 +80,13 @@ Name: "{#MenuDir}\{#AppName}"; Filename: "{app}\PitStop.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\PitStop.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\PitStop.exe"" --clock"; Tasks: startup; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\PitStop.exe"" --clock"; Tasks: startup; Check: not IsAdminInstallMode; Flags: uninsdeletevalue
 ; always tidy PitStop's own startup entry on uninstall, even if it was switched on later from Settings
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "{#AppName}"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueName: "{#AppName}"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 Filename: "{app}\PitStop.exe"; Description: "Open PitStop now"; Flags: nowait postinstall skipifsilent
-
-[UninstallDelete]
-; only the screen's cache: settings and undo history are the owner's choice (see [Code])
-Type: filesandordirs; Name: "{#DataDir}\WebView2"
 
 [Code]
 function WebView2Installed(): Boolean;
@@ -92,11 +100,23 @@ end;
 function InitializeSetup(): Boolean;
 begin
   Result := True;
+  if not IsAdminInstallMode() and RegKeyExists(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#AppIdValue}') + '_is1') then begin
+    SuppressibleMsgBox('PitStop is already installed for everyone on this PC.' + #13#10#13#10 +
+      'To update it, run this again and choose "For everyone on this PC".', mbInformation, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
   if not WebView2Installed() then
     // SuppressibleMsgBox: a silent install (/SILENT /SUPPRESSMSGBOXES) carries on instead of waiting for a click
     Result := SuppressibleMsgBox('PitStop needs Microsoft Edge WebView2, a free part of Windows that seems to be missing on this PC.' + #13#10#13#10 +
       'You can install PitStop now and add WebView2 afterwards from:' + #13#10 + 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' + #13#10#13#10 +
       'Continue installing?', mbConfirmation, MB_YESNO, IDYES) = IDYES;
+end;
+
+// Installing for everyone always goes to Program Files: in another folder, normal programs could change PitStop's files.
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectDir) and IsAdminInstallMode();
 end;
 
 // ---- Keeping the undo history and settings ----
@@ -113,6 +133,19 @@ begin
   Result := ExpandConstant('{#DataDir}');
 end;
 
+// A folder that really leads somewhere else. The uninstaller can have admin rights and this folder is the owner's, so
+// following a link from there could move or delete something that isn't PitStop's.
+function IsLink(const Dir: String): Boolean;
+var
+  f: TFindRec;
+begin
+  Result := False;
+  if FindFirst(Dir, f) then begin
+    Result := (f.Attributes and $400) <> 0; // FILE_ATTRIBUTE_REPARSE_POINT
+    FindClose(f);
+  end;
+end;
+
 // Moves everything except the screen's cache. False if something couldn't be moved.
 function MoveItems(const FromDir, ToDir: String): Boolean;
 var
@@ -121,6 +154,7 @@ var
   i: Integer;
 begin
   Result := True;
+  if IsLink(FromDir) or IsLink(ToDir) then exit;
   names := TStringList.Create;
   try
     if FindFirst(FromDir + '\*', f) then
@@ -156,7 +190,7 @@ begin
     if FindFirst(DataDir() + '.kept-*', f) then
     try
       repeat
-        if (f.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then found.Add(ExtractFilePath(DataDir()) + f.Name);
+        if ((f.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and ((f.Attributes and $400) = 0) then found.Add(ExtractFilePath(DataDir()) + f.Name);
       until not FindNext(f);
     finally
       FindClose(f);
@@ -174,8 +208,20 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  code: Integer;
+  params: String;
 begin
-  if CurStep = ssInstall then LeftAside(True);
+  // For everyone: Setup has admin rights and may even run as another account, so it stays out of the owner's own folders.
+  // PitStop does that part itself, as the owner: it removes an old "just for me" copy and sets "start with Windows".
+  if (CurStep = ssInstall) and not IsAdminInstallMode() then LeftAside(True);
+  if (CurStep = ssPostInstall) and IsAdminInstallMode() then begin
+    params := '--after-install';
+    if WizardIsTaskSelected('startup') then params := params + ' --startup';
+    if not ExecAsOriginalUser(ExpandConstant('{app}\PitStop.exe'), params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, code) or (code <> 0) then
+      SuppressibleMsgBox('PitStop is installed, but your old "just for me" copy could not be removed yet.' + #13#10#13#10 +
+        'Nothing is lost. PitStop tries again the next time you open it from the Start menu.', mbInformation, MB_OK, IDOK);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -196,7 +242,8 @@ begin
       end;
     end;
   end;
-  if CurUninstallStep = usPostUninstall then begin
+  if (CurUninstallStep = usPostUninstall) and not IsLink(DataDir()) then begin
+    DelTree(DataDir() + '\WebView2', True, True, True); // the screen's cache always goes
     if KeepData then begin
       MoveItems(Aside, DataDir());
       RemoveDir(Aside);

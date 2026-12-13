@@ -473,7 +473,7 @@ sealed class Bridge
     // ---------- PitStop's own "start with Windows" entry (by the clock) ----------
 
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    static string OwnCommand => $"\"{Environment.ProcessPath}\" --clock";
+    static string OwnCommand => JustMeCopy.StartCommand(Environment.ProcessPath!);
 
     static bool StartsWithWindows()
     {
@@ -483,7 +483,7 @@ sealed class Bridge
         return Startup.IsEnabled(a?.GetValue("PitStop") as byte[]);
     }
 
-    static void SetStartWithWindows(bool on)
+    internal static void SetStartWithWindows(bool on)
     {
         using var k = Registry.CurrentUser.CreateSubKey(RunKey);
         using var a = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");

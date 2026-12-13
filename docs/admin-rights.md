@@ -1,6 +1,6 @@
 # PitStop and admin rights
 
-Written for version 0.3.2. **Nothing here has been decided: the owner picks.**
+Written for version 0.3.2. **The owner picked option B on 2026-12-13. It is in version 0.3.3** (see "What 0.3.3 does").
 
 ## When PitStop asks for admin rights
 
@@ -37,6 +37,14 @@ Other variables make .NET write a log file before PitStop starts (`DOTNET_Enable
 Security researchers have shown the profiler trick working against other .NET programs that run with admin rights. None of this has been tried on PitStop **with admin rights**, because that needs a real admin prompt.
 
 A bad program that is already in your account can also do harm without PitStop, for example by showing its own fake prompt. These gaps make its next step easier. They don't open the first door.
+
+## What 0.3.3 does
+
+The installer now recommends **For everyone on this PC**. PitStop then goes in Program Files, where changing its files needs admin rights. That closes gap 1 for those installs. "Just for me" is still there for people without the admin password, and gap 1 stays open for them. Gap 2 stays open for both.
+
+An old "just for me" copy moves over by itself. The installer has admin rights, so it stays out of that job: it starts the new PitStop as the normal user, and that copy removes the old one with the old one's own uninstaller. The undo history, settings and "start with Windows" are kept.
+
+Uninstalling an "everyone" copy does run with admin rights and removes the screen's cache in your account. It refuses to follow a folder link there. A change in the split second after looking isn't caught.
 
 ## The options
 
