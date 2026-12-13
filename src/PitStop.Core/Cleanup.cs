@@ -30,6 +30,8 @@ public sealed class Cleanup(History history) : IUndoer
 {
     public const string ChangeKind = "cleanup";
     public string Kind => ChangeKind;
+    /// <summary>Folders the owner added under Options. Undoing a cleanup from before 0.3.2 may go through a link at one of these.</summary>
+    public Func<IEnumerable<string>> OlderFolders { get; init; } = () => [];
 
     public const string Temp = "Old temporary files", OldDownloads = "Old downloads", Installers = "Leftover installers", Duplicates = "Duplicate files",
         BigOld = "Big old files";
@@ -213,11 +215,11 @@ public sealed class Cleanup(History history) : IUndoer
             : (false, $"Put back {n} of {files.Count}. " + string.Join(" ", problems.Take(5)) + (problems.Count > 5 ? $" (+{problems.Count - 5} more)" : ""));
     }
 
-    /// <summary>Records from before 0.3.2 kept the path as the owner saw it, so a moved Downloads, Desktop or temp folder is allowed for those.</summary>
-    static List<TrustedRoot> OlderRoots()
+    /// <summary>Records from before 0.3.2 kept the path as the owner saw it, so a moved Downloads, Desktop, temp or added folder is allowed for those.</summary>
+    List<TrustedRoot> OlderRoots()
     {
         var f = CleanupFolders.Default();
-        return f.DuplicateFolders.Append(f.Temp).Where(d => d.Length > 0).Select(d => new TrustedRoot(d)).ToList();
+        return f.DuplicateFolders.Append(f.Temp).Concat(OlderFolders()).Where(d => !string.IsNullOrWhiteSpace(d)).Select(d => new TrustedRoot(d)).ToList();
     }
 
     // ---------- helpers ----------
@@ -236,7 +238,7 @@ public sealed class Cleanup(History history) : IUndoer
                 FileInfo? fi;
                 try { if (!e.MoveNext()) yield break; fi = e.Current; failures = 0; }
                 catch { if (++failures >= 100) yield break; continue; } // a folder that keeps failing (e.g. it vanished): stop, don't spin
-                yield return fi;
+                if (PathGuard.IsPlain(fi.FullName)) yield return fi;   // "tax.txt." would move "tax.txt" instead
             }
     }
 
@@ -259,9 +261,9 @@ public sealed class Cleanup(History history) : IUndoer
             try { files = dir.EnumerateFiles("*", opts).ToList(); subs = dir.EnumerateDirectories("*", opts).ToList(); }
             catch { continue; }
             if (!isRoot && IsHandsOff(files, subs)) continue; // a program/game folder or a project folder (code, Obsidian vault): hands off
-            foreach (var fi in files) yield return fi;
+            foreach (var fi in files) if (PathGuard.IsPlain(fi.FullName)) yield return fi;
             foreach (var sub in subs)
-                if (!sub.Name.StartsWith('.') && (sub.Attributes & FileAttributes.Hidden) == 0 && !SkipFolderNames.Contains(sub.Name))
+                if (!sub.Name.StartsWith('.') && (sub.Attributes & FileAttributes.Hidden) == 0 && !SkipFolderNames.Contains(sub.Name) && PathGuard.IsPlain(sub.FullName))
                     stack.Push((sub, false));
         }
     }
@@ -284,10 +286,10 @@ public sealed class Cleanup(History history) : IUndoer
             try { files = dir.EnumerateFiles("*", opts).ToList(); subs = dir.EnumerateDirectories("*", opts).ToList(); }
             catch { continue; }
             if (!isRoot && IsHandsOff(files, subs)) continue;
-            foreach (var fi in files) yield return fi;
+            foreach (var fi in files) if (PathGuard.IsPlain(fi.FullName)) yield return fi;
             foreach (var sub in subs)
                 if (!sub.Name.StartsWith('.') && !sub.Name.StartsWith('$') && (sub.Attributes & FileAttributes.Hidden) == 0
-                    && !SkipFolderNames.Contains(sub.Name) && !DriveSkipNames.Contains(sub.Name) && !PathGuard.IsProtected(sub.FullName))
+                    && !SkipFolderNames.Contains(sub.Name) && !DriveSkipNames.Contains(sub.Name) && !PathGuard.IsProtected(sub.FullName) && PathGuard.IsPlain(sub.FullName))
                     stack.Push((sub, false));
         }
     }

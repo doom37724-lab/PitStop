@@ -1,4 +1,3 @@
-using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using PitStop.Core.Native;
 
@@ -19,6 +18,7 @@ public static class PathGuard
     const string LinkWhy = "A folder in its path is now a shortcut that leads somewhere else, so PitStop left it alone.";
     const string MovedWhy = "The folder PitStop looked in now leads somewhere else. Look again first.";
     const string ProtectedWhy = "It's really inside a Windows, program or other person's folder, so PitStop won't touch it.";
+    internal const string BusyWhy = "Another program is using its folder, so PitStop left it alone.";
     const string UnknownWhy = "Windows couldn't say where it really is, so PitStop left it alone.";
 
     /// <summary>
@@ -43,8 +43,8 @@ public static class PathGuard
             foreach (var part in rel.Split('\\', StringSplitOptions.RemoveEmptyEntries))
                 if (FileIdentity.IsLink(at = Path.Combine(at, part))) return (null, LinkWhy, null);
 
-            hold = FileIdentity.HoldFolder(full, out var real);
-            string? why = real is null ? UnknownWhy : !Same(real, Path.Combine(startReal, rel)) ? LinkWhy : IsProtected(real) ? ProtectedWhy : null;
+            hold = FileIdentity.HoldFolder(full, out var real, out bool busy);
+            string? why = busy ? BusyWhy : real is null ? UnknownWhy : !Same(real, Path.Combine(startReal, rel)) ? LinkWhy : IsProtected(real) ? ProtectedWhy : null;
             if (why is null) { var h = hold; hold = null; return (real, null, h); }
             return (null, why, null);
         }
@@ -52,9 +52,18 @@ public static class PathGuard
         finally { hold?.Dispose(); }
     }
 
+    /// <summary>
+    /// False for names Windows can't address normally, like "tax.txt." (ending in a dot or a space). Windows quietly drops the
+    /// ending, so asking it to move that file would move "tax.txt" instead. Checks the folders in the path too.
+    /// </summary>
+    public static bool IsPlain(string path) => !HasTrimmedEnding(path) && string.Equals(Path.GetFullPath(path), path, StringComparison.OrdinalIgnoreCase);
+
+    static bool HasTrimmedEnding(string path) => path.EndsWith('.') || path.EndsWith(' ') || path.Contains(@".\") || path.Contains(@" \");
+
     /// <summary>Checks one file. The folder handle must be closed by the caller once the file has moved.</summary>
     public static (string? real, string? why, SafeFileHandle? hold) CheckFile(string path, IReadOnlyCollection<TrustedRoot>? roots = null)
     {
+        if (HasTrimmedEnding(path)) return (null, "Its name or folder ends in a dot or a space, which Windows mixes up with another one, so PitStop left it alone.", null);
         string full;
         try { full = Path.GetFullPath(path); } catch { return (null, UnknownWhy, null); }
         var (dir, why, hold) = CheckFolder(Path.GetDirectoryName(full) ?? full, roots);
@@ -83,18 +92,15 @@ public static class PathGuard
             || users.Any(u => IsIn(full, u) && !Same(full, u) && !IsIn(full, Path.Combine(u, "Public")));
     }
 
-    static (List<string>, List<string>, List<string>) FindPlaces()
+    internal static (List<string> folders, List<string> users, List<string> own) FindPlaces()
     {
         // each place as written and as it really is (some people move C:\Users with a link)
         static List<string> Both(IEnumerable<string?> paths) => paths.Where(p => !string.IsNullOrEmpty(p)).Select(p => Clean(p!))
             .SelectMany(p => new[] { p, FileIdentity.RealFolder(p) ?? p }).Where(p => p != Path.GetPathRoot(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-        static string? Env(string name) => Environment.GetEnvironmentVariable(name);
         var folders = Both([Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), Env("ProgramW6432"), Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)]);
-        string? users = null;
-        try { using var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"); users = k?.GetValue("ProfilesDirectory") as string; } catch { }
-        return (folders, Both([users ?? Env("SystemDrive") + @"\Users"]), Both([Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)]));
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), WindowsFolders.ProgramData]);
+        return (folders, Both([WindowsFolders.Users]), Both([WindowsFolders.Profile]));
     }
 
     // ---------- small helpers ----------

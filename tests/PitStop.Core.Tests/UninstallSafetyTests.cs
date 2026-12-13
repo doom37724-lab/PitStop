@@ -371,6 +371,58 @@ public class UninstallSafetyTests : IDisposable
     }
 
     [Fact]
+    public void Only_a_pitstop_opened_as_admin_counts_as_admin()
+    {
+        Assert.True(Native.Elevation.Decide(true, 2));
+        Assert.False(Native.Elevation.Decide(true, 1));       // Windows' admin prompts are off: "open it normally" wouldn't help
+        Assert.True(Native.Elevation.Decide(true, 0));        // unknown: careful
+        Assert.False(Native.Elevation.Decide(false, 3)); Assert.False(Native.Elevation.Decide(false, 1));
+        Assert.InRange(Native.Elevation.Kind(), 1, 3);          // Windows really answers
+        if (Environment.IsPrivilegedProcess) Assert.NotEqual(3, Native.Elevation.Kind()); else Assert.NotEqual(2, Native.Elevation.Kind());
+    }
+
+    [Fact]
+    public void A_changed_way_of_starting_programs_is_noticed()
+    {
+        using var account = Registry.CurrentUser.CreateSubKey(_key + @"\Account");      // stands in for the whole account; the real one isn't touched
+        account.CreateSubKey(@"Software\Classes\.txt").Dispose();
+        Assert.False(UninstallCommand.ShellChanged(account));
+        foreach (var (path, value) in new[] { (@"Software\Classes\.exe", "evilfile"), (@"Software\Classes\exefile\shell\runas\command", "x"), (@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.exe\UserChoice", "x") })
+        {
+            using (var k = account.CreateSubKey(path)) k.SetValue("", value);
+            Assert.True(UninstallCommand.ShellChanged(account), path);
+            account.DeleteSubKeyTree(@"Software\Classes", false); account.DeleteSubKeyTree(@"Software\Microsoft", false);
+        }
+        Assert.False(UninstallCommand.ShellChanged(account));
+    }
+
+    [Fact]
+    public void No_admin_prompt_for_an_uninstaller_when_starting_programs_was_changed()
+    {
+        Register($"\"{Make(@"App\uninstall.exe")}\""); int tries = 0;
+        var apps = new InstalledApps(new(HistoryFile))
+        {
+            Places = [(Registry.CurrentUser, _key, false)], RunningAsAdmin = () => false, FindLaunchers = () => new(null, null), ShellChanged = () => true,
+            Start = _ => { tries++; throw new Win32Exception(740); },
+        };
+        var r = apps.Remove(Id(perUser: false));
+        Assert.False(r.Ok); Assert.Equal(1, tries); Assert.Contains("Something changed how Windows starts programs", r.Note);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle h, uint code, byte[] input, int size, nint output, int outSize, out int got, nint overlapped);
+
+    [Fact]
+    public void A_windows_app_shortcut_is_refused_with_the_real_reason()
+    {
+        var alias = Make(@"App\remove-it.exe", "");
+        byte[] text = System.Text.Encoding.Unicode.GetBytes("Made.Up\0Made.Up!App\0C:\\nowhere\\x.exe\00\0"), mark = [.. BitConverter.GetBytes(0x8000001Bu), .. BitConverter.GetBytes((ushort)(text.Length + 4)), 0, 0, .. BitConverter.GetBytes(3), .. text];
+        using (var h = File.OpenHandle(alias, FileMode.Open, FileAccess.ReadWrite))
+            Assert.True(DeviceIoControl(h, 0x900A4 /* set the mark */, mark, mark.Length, 0, 0, out _, 0), "couldn't make the stand-in: " + System.Runtime.InteropServices.Marshal.GetLastPInvokeError());
+        Assert.Contains("Windows app shortcut", Read($"\"{alias}\" uninstall").Refusal);
+    }
+
+    [Fact]
     public void A_real_program_is_started_and_waited_for()
     {
         var exe = Path.Combine(_dir, "uninstall.exe"); File.Copy(Path.Combine(Sys, "ping.exe"), exe);      // harmless: waits about 2 seconds, no window
@@ -407,6 +459,7 @@ public class UninstallSafetyTests : IDisposable
         var strange = Add("Strange", "nonsense", ChangeState.CannotUndo, "Opened it");
         var broken = h.Begin("uninstall", "Removed ?", [], "not an object");
         Apps(h, Never).RefreshOpened();
+        Assert.Contains("or it was installed again", h.Get(still.Id)!.Note);      // PitStop wasn't watching, so it can't say "wasn't removed"
         (string, string?) Now(Change c) => (h.Get(c.Id)!.Title, h.Get(c.Id)!.Label);
         Assert.Equal(("Uninstall Still Here", "Not finished"), Now(still));
         Assert.Equal(("Removed Gone App", "Removed"), Now(gone));

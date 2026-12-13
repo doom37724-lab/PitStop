@@ -120,6 +120,9 @@ Exact colours and fonts (to be shown to the owner), code layout, the known-apps 
 - **History says what really happened.** An uninstall starts as "Uninstall X". It becomes "Removed X" only once the app is gone from Windows' own list. Until then it says "Uninstaller opened" or "Not finished". PitStop looks again each time History opens.
 - **Uninstall commands are read strictly.** Anything unclear (a script, a web address, two possible programs) is refused, and PitStop says why. An uninstaller that any program could have swapped is never started as admin by PitStop.
 - **Cleanup checks where a file really is** just before moving it, and again before putting it back. A folder that was swapped for a shortcut is left alone. One file with two names is not a duplicate.
+- **Files PitStop can't be sure about are left alone:** a folder another program could still swap, a name Windows would shorten (like `tax.txt.`), or a history entry that doesn't match the Recycle Bin.
+- **Folder names come from Windows itself,** not from settings any program can change. That includes the folders Windows' own cleaner empties.
+- **Before asking for admin rights,** PitStop checks that nothing has changed how Windows starts programs for this account. It never reopens apps with its own admin rights.
 - **The admin step shares no files** with normal programs. See `admin-rights.md` for what is still open.
 - **Test report** (Settings): shown first, copied only when the owner presses Copy, never sent.
 

@@ -244,7 +244,7 @@
     ok(!id("report").hidden && id("rpText").value === "PitStop 0.3.2\nWindows 11\n  2 drives", "the exact text is shown first, line by line", id("rpText").value);
     same(asked(), before, "nothing is copied until Copy is pressed");
     ok(id("rpText").readOnly && getComputedStyle(id("rpText")).userSelect === "text", "the text can be selected but not changed");
-    ok(/nothing is sent/i.test(id("report").textContent) && /names and folders are taken out/i.test(id("report").textContent), "it says nothing is sent and names are taken out");
+    ok(/nothing is sent/i.test(id("report").textContent) && /your name and personal folders are taken out, but have a quick look/i.test(id("report").textContent), "it says nothing is sent, what is taken out, and to check it");
     same(document.activeElement.id, "rpText", "the keyboard starts in the box");
     ok(document.querySelector("main").inert && document.querySelector(".side").inert, "the keyboard can't reach the screen behind");
     id("rpCopy").click(); same(last("rp.copy"), { type: "rp.copy" }, "Copy sends no text, only the request");

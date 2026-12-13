@@ -50,6 +50,10 @@ sealed class Bridge
         s => CleanupFolders.Default(s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : null) with { Drives = CleanupFolders.FixedDrives() };
     internal Action<string> ToClipboard { get; init; } = text => Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 100);
 
+    // and these so the tests never show a real admin prompt
+    internal Func<ProcessStartInfo, Process?> StartAdmin { get; init; } = Process.Start;
+    internal Func<bool> ShellChanged { get; init; } = UninstallCommand.ShellChanged;
+
     /// <summary>history and apps are only given by the tests (made-up ones); PitStop itself uses the real ones.</summary>
     public Bridge(Func<AppSettings> getSettings, Func<Func<AppSettings, AppSettings>, AppSettings> updateSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi,
         History? history = null, Func<History, InstalledApps>? apps = null)
@@ -58,7 +62,7 @@ sealed class Bridge
         _getSettings = getSettings; _updateSettings = updateSettings; _post = post; _owner = owner; _onUi = onUi;
         _game = new GameMode(_history);
         _startup = new Startup(_history, RunAsAdmin);
-        _cleanup = new Cleanup(_history);
+        _cleanup = new Cleanup(_history) { OlderFolders = () => _getSettings().DuplicateFolders };
         _apps = apps?.Invoke(_history) ?? new InstalledApps(_history);
         _apps.Updated += UninstallerEnded;
         _system = new SystemCleanupRecord(_history);
@@ -489,7 +493,7 @@ sealed class Bridge
 
     // ---------- admin helper ----------
 
-    static (bool ok, string? error) RunAsAdmin(List<RegWrite> writes) =>
+    (bool ok, string? error) RunAsAdmin(List<RegWrite> writes) =>
         RunAdmin(AdminTask.ForStartup(writes), TimeSpan.FromMinutes(1),
             "You said no to admin rights, so apps for everyone on this PC were left as they were.");
 
@@ -497,12 +501,13 @@ sealed class Bridge
     /// Runs PitStop once more with admin rights (Windows asks the owner first) for one of its two fixed jobs. The whole job is
     /// on the command line and the answer is the exit code, so no file is ever shared with the copy that has admin rights.
     /// </summary>
-    static (bool ok, string? error) RunAdmin((AdminExit result, string? code) job, TimeSpan timeout, string saidNo)
+    (bool ok, string? error) RunAdmin((AdminExit result, string? code) job, TimeSpan timeout, string saidNo)
     {
         if (job.code is null) return (false, AdminTask.Explain((int)job.result)); // refused before Windows even asks
+        if (ShellChanged()) return (false, "Something changed how Windows starts programs for your account, so PitStop didn't ask for admin rights. Nothing was changed.");
         try
         {
-            using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"{AdminTask.Flag} {job.code}") { UseShellExecute = true, Verb = "runas" });
+            using var p = StartAdmin(new ProcessStartInfo(Environment.ProcessPath!, $"{AdminTask.Flag} {job.code}") { UseShellExecute = true, Verb = "runas" });
             if (p is null || !p.WaitForExit(timeout)) return (false, "The admin step didn't finish in time.");
             return p.ExitCode == (int)AdminExit.Done ? (true, null) : (false, AdminTask.Explain(p.ExitCode));
         }

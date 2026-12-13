@@ -44,7 +44,8 @@ public static class RecycleBin
     /// The moved entries carry each file's real place (links followed), so putting it back never depends on a link.
     /// <para>What this can't close: Windows moves files by name, so a program that swaps the file itself for another with the
     /// same name in the same folder, in the moment between check and move, gets that other file moved (to the Recycle Bin, so it
-    /// can still be put back). The folders can't be swapped in that moment: they're held open until the move is done.</para>
+    /// can still be put back). The folders can't be swapped in that moment: they're held open until the move is done, and a
+    /// file whose folder can't be held is left alone.</para>
     /// </summary>
     public static (List<BinEntry> moved, List<(string path, string why)> skipped) Recycle(IEnumerable<string> paths, nint owner = 0, IReadOnlyCollection<TrustedRoot>? roots = null)
     {
@@ -104,7 +105,8 @@ public static class RecycleBin
     }
 
     /// <summary>Put files back where they were. A file that's already back counts as done; a name clash gets " (restored)".
-    /// A file whose old folder now leads somewhere else stays in the Recycle Bin.</summary>
+    /// A file whose old folder now leads somewhere else stays in the Recycle Bin. So does an entry that doesn't fit this bin:
+    /// the history is an ordinary file any program can edit, and it must never make PitStop move or delete something else.</summary>
     public static (int restored, List<string> problems) Restore(IEnumerable<BinEntry> entries, IReadOnlyCollection<TrustedRoot>? roots = null)
     {
         int n = 0; var problems = new List<string>();
@@ -112,10 +114,21 @@ public static class RecycleBin
         {
             try
             {
+                if (!InThisBin(e))
+                {
+                    problems.Add($"{Path.GetFileName(e.Original)}: its place in the Recycle Bin looks wrong, so PitStop left it alone.");
+                    continue;
+                }
                 if (!File.Exists(e.BinData))
                 {
                     if (File.Exists(e.Original)) { n++; continue; } // put back already (e.g. from the Recycle Bin window)
                     problems.Add($"{Path.GetFileName(e.Original)}: no longer in the Recycle Bin (it may have been emptied).");
+                    continue;
+                }
+                // the bin's own note must name the same file
+                if (!string.Equals(ParseInfo(e.BinInfo)?.path, e.Original, StringComparison.OrdinalIgnoreCase))
+                {
+                    problems.Add($"{Path.GetFileName(e.Original)}: the Recycle Bin doesn't list it under that name any more, so PitStop left it there.");
                     continue;
                 }
                 // Check the part of the path that's still there before making missing folders, then the whole folder, and hold it during the move.
@@ -135,7 +148,7 @@ public static class RecycleBin
                 using var held = hold;
                 if (why is not null)
                 {
-                    problems.Add($"{Path.GetFileName(e.Original)}: its old folder now leads somewhere else, so PitStop left it in the Recycle Bin.");
+                    problems.Add($"{Path.GetFileName(e.Original)}: {(why == PathGuard.BusyWhy ? "another program is using its old folder" : "its old folder now leads somewhere else")}, so PitStop left it in the Recycle Bin.");
                     continue;
                 }
                 var target = Path.Combine(real!, Path.GetFileName(e.Original));
@@ -148,6 +161,16 @@ public static class RecycleBin
             catch (Exception ex) { problems.Add($"{Path.GetFileName(e.Original)}: {ex.Message}"); }
         }
         return (n, problems);
+    }
+
+    /// <summary>The two files of one entry ("$R..." and "$I..." with the same ending), directly in this user's own bin on that drive.</summary>
+    static bool InThisBin(BinEntry e)
+    {
+        string data = Path.GetFullPath(e.BinData), info = Path.GetFullPath(e.BinInfo), d = Path.GetFileName(data), i = Path.GetFileName(info);
+        var bin = Path.Combine(Path.GetPathRoot(data)!, "$Recycle.Bin", WindowsIdentity.GetCurrent().User!.Value);
+        bool In(string f) => string.Equals(Path.GetDirectoryName(f), bin, StringComparison.OrdinalIgnoreCase);
+        return In(data) && In(info) && d.StartsWith("$R", StringComparison.OrdinalIgnoreCase) && i.StartsWith("$I", StringComparison.OrdinalIgnoreCase)
+            && d[2..].Equals(i[2..], StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Look through this user's Recycle Bin for the given original paths, deleted after a moment.</summary>

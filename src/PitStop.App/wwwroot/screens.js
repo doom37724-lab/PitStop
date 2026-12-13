@@ -453,7 +453,7 @@ function renderSettings(s) {
   </div>
   <div class="card">
     <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop never sends anything online and never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline;white-space:normal">${h(s.dataFolder)}</span>.</div></div><div></div></div>
-    <div class="setrow"><div><b>Test report</b><div class="meta">If something isn't right, this makes a short text about it, with names and folders taken out. You see it first, and nothing is sent.</div></div><button class="btn ghost" id="seReport">Copy test report</button></div>
+    <div class="setrow"><div><b>Test report</b><div class="meta">If something isn't right, this makes a short text about it, with your name and personal folders taken out. You see it first, and nothing is sent.</div></div><button class="btn ghost" id="seReport">Copy test report</button></div>
   </div>`;
   const out = () => { $("oCpu").textContent = $("seCpu").value + "%"; $("oMem").textContent = $("seMem").value + "%"; $("oMin").textContent = plural(+$("seMin").value, "min"); };
   out();

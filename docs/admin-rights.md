@@ -18,8 +18,10 @@ After your Yes, a second copy of PitStop does that one job and closes.
 | Before | Now |
 |---|---|
 | The job was written to a file that any program could change before the admin copy read it. | The whole job is on the admin copy's command line. No file. |
-| The admin copy wrote its answer to a file, in a folder any program can change. A planted link could make it overwrite another file. | The admin copy writes no files of its own. It answers with a number (see the list at the end). |
+| The admin copy wrote its answer to a file, in a folder any program can change. A planted link could make it overwrite another file. | PitStop's own code in the admin copy writes no files. (.NET can still be told to: see gap 2.) It answers with a number (see the list at the end). |
 | Extra or odd instructions were mostly ignored. | Anything unknown, repeated, too long or odd is refused, and nothing is changed. |
+| Windows' cleaner was started with whatever folder settings (like `TEMP`) your account had. A bad program could point them at other folders. | PitStop fills those in itself, from places only admins can change. |
+| PitStop asked for admin rights without checking how your account starts programs. A bad program could have put itself in between. | PitStop looks first, and doesn't ask if something changed that. (A change in the split second after looking isn't caught.) |
 | The `DOTNET_STARTUP_HOOKS` variable could load another program's code into the admin copy. | Switched off. Tested on the release build. |
 
 ## What is still open
@@ -28,15 +30,17 @@ Both need a **bad program already running in your Windows account**. Neither let
 
 **1. Swapped files.** "Install for me only" puts PitStop in a folder inside your account, and any program you run can change files there. A bad program could swap one of PitStop's files and wait. The next time you click Yes for PitStop, its code would run with admin rights.
 
-**2. Profiler variables.** .NET, which PitStop is built with, has settings meant for developers (`CORECLR_ENABLE_PROFILING`, `CORECLR_PROFILER`, `CORECLR_PROFILER_PATH`) that load extra code into a .NET program before the program itself starts. A bad program can save them in your account's settings. Microsoft's documentation lists no way for an app to refuse them, so PitStop can't switch this off the way it did for startup hooks. A similar setting (`DOTNET_GCPath`) can load a different .NET part.
+**2. .NET developer variables.** .NET, which PitStop is built with, has settings meant for developers (`CORECLR_ENABLE_PROFILING`, `CORECLR_PROFILER`, `CORECLR_PROFILER_PATH`) that load extra code into a .NET program before the program itself starts. A bad program can save them in your account's settings. Microsoft's documentation lists no way for an app to refuse them, so PitStop can't switch this off the way it did for startup hooks. A similar setting (`DOTNET_GCPath`) can load a different .NET part.
 
-Security researchers have shown this trick working against other .NET programs that run with admin rights. It has **not** been tried on PitStop, because that needs a real admin prompt.
+Other variables make .NET write a log file before PitStop starts (`DOTNET_EnableEventPipe` with `DOTNET_EventPipeOutputPath`, `COREHOST_TRACE` with `COREHOST_TRACEFILE`). Tested without admin rights on 0.3.2: they overwrite or add to the file they name. With admin rights that could be a Windows file.
+
+Security researchers have shown the profiler trick working against other .NET programs that run with admin rights. None of this has been tried on PitStop **with admin rights**, because that needs a real admin prompt.
 
 A bad program that is already in your account can also do harm without PitStop, for example by showing its own fake prompt. These gaps make its next step easier. They don't open the first door.
 
 ## The options
 
-| Option | Closes swapped files? | Closes profiler variables? | Cost |
+| Option | Closes swapped files? | Closes .NET developer variables? | Cost |
 |---|---|---|---|
 | **A. Leave it as it is** | No | No | None. |
 | **B. Install for everyone, in Program Files** | Yes, for PitStop's own files: changing them there needs admin rights | No | Windows asks for a Yes on every install and update. People without the admin password can't install it. Copies already installed "just for me" have to be moved. |

@@ -74,6 +74,20 @@ public class GameModeTests : IDisposable
     }
 
     [Fact]
+    public void Nothing_is_reopened_with_admin_rights()
+    {
+        var history = new History(Path.Combine(_dir, "h.json"));
+        var gm = new GameMode(history) { RunningAsAdmin = () => true };
+        history.Register(gm);
+        var c = history.Finish(history.Begin(GameMode.ChangeKind, "Game mode: closed 1 app", [], new[] { new ReopenInfo("Dummy", Dummy, "--hello") }).Id, ChangeState.Done);
+        var (ok, note) = history.Undo(c.Id);
+        Assert.False(ok); Assert.Contains("running as admin", note);
+        Thread.Sleep(500);
+        Assert.Empty(Process.GetProcessesByName("PitStopDummy"));
+        Assert.True(history.Get(c.Id)!.CanUndo);                  // "Back to normal" still works once PitStop is opened normally
+    }
+
+    [Fact]
     public void Suggestions_never_include_windows_or_pitstop_and_nothing_is_closed_by_looking()
     {
         var gm = new GameMode(new History(Path.Combine(_dir, "h.json")));

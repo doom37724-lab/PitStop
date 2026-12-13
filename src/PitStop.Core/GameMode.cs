@@ -21,6 +21,7 @@ public sealed class GameMode(History history) : IUndoer
 {
     public const string ChangeKind = "game-mode";
     public string Kind => ChangeKind;
+    internal Func<bool> RunningAsAdmin { get; init; } = () => Elevation.StartedAsAdmin;
 
     // Known background programs: category, ticked the first time?, and a plain note.
     static readonly Dictionary<string, (string cat, bool tick, string? note)> Known = new(StringComparer.OrdinalIgnoreCase)
@@ -123,6 +124,8 @@ public sealed class GameMode(History history) : IUndoer
     /// <summary>"Back to normal": reopen what game mode closed (skipping anything already open again).</summary>
     public (bool ok, string note) Undo(Change c)
     {
+        // whatever PitStop starts gets its rights, and any program can edit the list of what to start
+        if (RunningAsAdmin()) return (false, "PitStop is running as admin right now, and the apps it reopens shouldn't get those rights. Close PitStop, open it normally, and try again.");
         var apps = History.Read<List<ReopenInfo>>(c);
         var running = new HashSet<string>(ReadGroups(TimeSpan.Zero).Select(g => g.Path), StringComparer.OrdinalIgnoreCase);
         var opened = new List<string>(); var already = new List<string>(); var missing = new List<string>();

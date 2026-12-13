@@ -55,7 +55,8 @@ public sealed partial class InstalledApps(History history) : IUndoer
     // these can be swapped so the tests never touch the real list of apps or start anything as admin
     internal (RegistryKey root, string path, bool perUser)[] Places { get; init; } = WindowsPlaces;
     internal Func<ProcessStartInfo, Process?> Start { get; init; } = Process.Start;
-    internal Func<bool> RunningAsAdmin { get; init; } = () => Environment.IsPrivilegedProcess;
+    internal Func<bool> RunningAsAdmin { get; init; } = () => Native.Elevation.StartedAsAdmin;
+    internal Func<bool> ShellChanged { get; init; } = UninstallCommand.ShellChanged;
     internal Func<Launchers> FindLaunchers { get; init; } = Launchers.OnThisPc;
     internal Waits Wait { get; init; } = new(TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(30), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(2));
 
@@ -286,13 +287,9 @@ public sealed partial class InstalledApps(History history) : IUndoer
     }
 
     /// <summary>Asking for admin rights goes through Windows' "how to open an .exe" setting, which a bad program can replace for this account.</summary>
-    static void CheckShell()
+    void CheckShell()
     {
-        foreach (var verb in new[] { "open", "runas" })
-        {
-            using var k = Registry.CurrentUser.OpenSubKey($@"Software\Classes\exefile\shell\{verb}\command");
-            if (k is not null) throw new StartRefused("Something changed how Windows starts programs for your account, so PitStop didn't ask for admin rights. Nothing was run.");
-        }
+        if (ShellChanged()) throw new StartRefused("Something changed how Windows starts programs for your account, so PitStop didn't ask for admin rights. Nothing was run.");
     }
 
     enum Outcome { Gone, Ended, StillOpen, Replaced }
@@ -335,8 +332,8 @@ public sealed partial class InstalledApps(History history) : IUndoer
     Change SayRemoved(string changeId, string name, string? how = null) =>
         history.Finish(changeId, ChangeState.CannotUndo, $"{name} was removed{(how is null ? "" : $" ({how})")}. Removing an app can't be undone by PitStop; you'd install it again.", label: Removed, title: $"Removed {name}");
 
-    Change SayNotFinished(string changeId, string name) =>
-        history.Finish(changeId, ChangeState.Failed, $"{name} is still in Windows' list, so it wasn't removed. Its uninstaller may have been closed, or it may need a restart.", label: NotFinished, title: $"Uninstall {name}");
+    Change SayNotFinished(string changeId, string name, string? note = null) =>
+        history.Finish(changeId, ChangeState.Failed, note ?? $"{name} is still in Windows' list, so it wasn't removed. Its uninstaller may have been closed, or it may need a restart.", label: NotFinished, title: $"Uninstall {name}");
 
     sealed record Recorded(string? Id, string? Name, string? Group, List<string>? Others);
 
@@ -372,7 +369,8 @@ public sealed partial class InstalledApps(History history) : IUndoer
                         // an update can swap the app's entry for a new one: the old entry is gone, but the app isn't
                         bool swapped = !listed && data.Others is not null && (list ??= ReadList()).Any(a => a.Group == data.Group && !data.Others.Contains(a.Id));
                         if (newest && !listed && !swapped) SayRemoved(c.Id, name);
-                        else if (c.Label != NotFinished) SayNotFinished(c.Id, name);
+                        // PitStop wasn't watching, so it can't tell "never removed" from "removed and installed again"
+                        else if (c.Label != NotFinished) SayNotFinished(c.Id, name, $"{name} is in Windows' list of apps now. Either it wasn't removed, or it was installed again.");
                     }
                 }
                 catch { }

@@ -178,6 +178,110 @@ public class LinkSafetyTests : IDisposable
         Directory.Move(sub, sub + "2");
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    /// <summary>Opens a folder the way a program does that wants to rename it later, letting everyone else do anything too.</summary>
+    static Microsoft.Win32.SafeHandles.SafeFileHandle OpenForRenaming(string dir)
+    {
+        var h = CreateFileW(dir, 0x10000 /* DELETE */, 7, 0, 3, 0x02000000, 0);
+        Assert.False(h.IsInvalid);
+        return h;
+    }
+
+    [Fact]
+    public void A_folder_another_program_could_still_swap_is_refused()
+    {
+        var sub = Dir("scan", "a"); var f = Make(sub, "f.txt");
+        using (OpenForRenaming(sub))
+        {
+            var (real, why, hold) = PathGuard.CheckFile(f);
+            using (hold) Assert.Null(hold);
+            Assert.Null(real); Assert.Contains("Another program is using its folder", why);
+            var (_, moved, _, skipped) = _cleanup.Recycle([f], 0, [Path.Combine(_root, "scan")]);
+            Assert.Equal(0, moved); Assert.Contains("Another program", Assert.Single(skipped).why);
+            Assert.True(File.Exists(f));
+            Assert.Equal(sub, FileIdentity.RealFolder(sub), ignoreCase: true);      // only looking still works
+        }
+        var change = _cleanup.Recycle([f], 0, [Path.Combine(_root, "scan")]).change;
+        using (OpenForRenaming(sub)) Assert.Contains("another program is using its old folder", _history.Undo(change.Id).note);
+        Assert.True(_history.Undo(change.Id).ok);
+    }
+
+    [Fact]
+    public void A_name_windows_would_shorten_never_costs_another_file()
+    {
+        var down = Dir("down"); var fresh = Make(down, "tax.txt", 10, 0);
+        // "tax.txt." and a folder "old." can only be made by going around Windows' naming rules
+        void Odd(string path) { using (var s = new FileStream(@"\\?\" + path, FileMode.CreateNew)) s.Write(new byte[10]); var t = DateTime.Now.AddDays(-400); File.SetCreationTime(@"\\?\" + path, t); File.SetLastWriteTime(@"\\?\" + path, t); File.SetLastAccessTime(@"\\?\" + path, t); }
+        var odd = Path.Combine(down, "tax.txt") + "."; var space = Path.Combine(down, "tax.txt") + " ";
+        var temp = Dir("temp"); var oddTemp = Path.Combine(temp, "x.tmp") + "."; var oddDir = Path.Combine(down, "old") + " ";
+        try
+        {
+            Odd(odd); Odd(space); Odd(oddTemp);
+            Directory.CreateDirectory(@"\\?\" + oddDir); Odd(oddDir + @"\inside.txt");
+            Assert.Empty(_cleanup.Scan(new CleanupFolders(temp, down, [down]), 90));
+            Assert.Equal([fresh], Cleanup.DriveFiles(down, default).Select(f => f.FullName));
+            foreach (var p in new[] { odd, space })
+            {
+                var (_, moved, _, skipped) = _cleanup.Recycle([p], 0, [down]);          // asked for anyway
+                Assert.Equal(0, moved); Assert.Contains("dot or a space", Assert.Single(skipped).why);
+            }
+            Assert.True(File.Exists(fresh));
+        }
+        finally
+        {
+            foreach (var p in new[] { odd, space, oddTemp, oddDir + @"\inside.txt" }) try { File.Delete(@"\\?\" + p); } catch { }
+            try { Directory.Delete(@"\\?\" + oddDir); } catch { }
+        }
+    }
+
+    [Fact]
+    public void An_older_cleanup_through_a_linked_folder_the_owner_added_can_be_undone()
+    {
+        var real = Dir("other-drive", "stuff"); var link = Junction(Path.Combine(_root, "stuff"), real); Make(real, "f.txt");
+        var change = _cleanup.Recycle([Path.Combine(link, "f.txt")], 0, [link]).change;
+        var now = Assert.Single(History.Read<OlderMoved>(change).Files);
+        // before 0.3.2 the path was kept as the owner saw it, and so did the Recycle Bin's own note
+        var old = now with { Original = Path.Combine(link, "f.txt") };
+        WriteBinNote(old);
+        var older = _history.Begin(Cleanup.ChangeKind, "older", [], new { Files = new[] { old } });
+
+        Assert.False(_cleanup.Undo(older).ok);                                         // a link PitStop knows nothing about
+        var (ok, note) = new Cleanup(_history) { OlderFolders = () => [link] }.Undo(older);
+        Assert.True(ok, note);
+        Assert.True(File.Exists(Path.Combine(real, "f.txt")));
+    }
+
+    sealed record OlderMoved(List<BinEntry> Files);
+    static void WriteBinNote(BinEntry e)
+    {
+        var name = Encoding.Unicode.GetBytes(e.Original + "\0");
+        File.SetAttributes(e.BinInfo, FileAttributes.Normal);
+        File.WriteAllBytes(e.BinInfo, [.. BitConverter.GetBytes(2L), .. BitConverter.GetBytes(e.Size), .. BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()), .. BitConverter.GetBytes(e.Original.Length + 1), .. name]);
+    }
+
+    [Fact]
+    public void An_edited_history_cannot_move_or_delete_files_outside_the_bin()
+    {
+        var mine = Make(Dir("docs"), "holiday.jpg"); var other = Make(Dir("docs"), "other.txt"); var target = Path.Combine(Dir("scan"), "holiday.jpg");
+        (bool ok, string note) Undo(BinEntry e) => _cleanup.Undo(_history.Begin("made-up", "Moved 1 file to the Recycle Bin", [], new { Files = new[] { e }, RealPaths = true }));
+        var r = Undo(new(target, mine, other, 10));
+        Assert.False(r.ok); Assert.Contains("looks wrong", r.note);
+        Assert.True(File.Exists(mine)); Assert.True(File.Exists(other)); Assert.False(File.Exists(target));
+
+        // real files in the bin, but mixed up
+        var a = Make(Dir("scan"), "a.txt"); var b = Make(Dir("scan"), "b.txt");
+        var change = _cleanup.Recycle([a, b], 0, [Path.Combine(_root, "scan")]).change;
+        var files = History.Read<OlderMoved>(change).Files;
+        Assert.False(Undo(files[0] with { BinInfo = files[1].BinInfo }).ok);
+        Assert.False(Undo(files[0] with { BinInfo = other }).ok);
+        Assert.False(Undo(files[0] with { Original = target }).ok);                    // the bin says it's a different file
+        Assert.True(File.Exists(other)); Assert.False(File.Exists(target));
+        Assert.True(_history.Undo(change.Id).ok);                                      // the true entry still works
+        Assert.True(File.Exists(a) && File.Exists(b));
+    }
+
     [Fact]
     public void Protected_places_are_refused_even_as_a_trusted_folder()   // looks only, nothing is moved
     {

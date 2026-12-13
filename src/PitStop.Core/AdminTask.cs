@@ -6,8 +6,9 @@ using System.Text.Json.Serialization;
 namespace PitStop.Core;
 
 /// <summary>
-/// How the admin helper answers. The exit code is the ONLY thing it reports back: it never writes a file, because a
+/// How the admin helper answers. The exit code is the ONLY thing it reports back: PitStop's own code never writes a file here, because a
 /// file written with admin rights into a folder any program can change could be steered somewhere else.
+/// (.NET itself can still be told to write a log before this code runs: see docs/admin-rights.md, gap 2.)
 /// Codes start at 101 so they can't be mixed up with the codes Windows or .NET use when a program crashes.
 /// </summary>
 public enum AdminExit
@@ -161,7 +162,7 @@ public sealed class AdminTask
 
     // ---------- admin copy: do it ----------
 
-    /// <summary>The whole admin helper: read, check, do, answer with an exit code. Never writes a file and never throws.</summary>
+    /// <summary>The whole admin helper: read, check, do, answer with an exit code. This code never writes a file and never throws.</summary>
     public static AdminExit RunHelper(string? code) => RunHelper(code, Environment.IsPrivilegedProcess,
         t => t.Writes.Count > 0 ? (Startup.Apply(t.Writes).ok ? AdminExit.Done : AdminExit.StartupFailed) : SystemCleanup.RunCleaner(t.Ids));
 

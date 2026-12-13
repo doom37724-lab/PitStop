@@ -20,6 +20,8 @@ public class BridgeTests : IDisposable
     readonly List<string> _copied = [];
     readonly List<string> _links = [];
     readonly Bridge _bridge;
+    readonly List<ProcessStartInfo> _adminAsked = [];
+    bool _shellChanged;
     AppSettings _settings = new();
     CleanupFolders _folders;
     Func<ProcessStartInfo, Process?> _start = _ => throw new InvalidOperationException("nothing should have been started");
@@ -34,7 +36,7 @@ public class BridgeTests : IDisposable
                 Places = [(Registry.CurrentUser, _key, true)], Start = psi => _start(psi), RunningAsAdmin = () => false, FindLaunchers = () => new(null, null),
                 Wait = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(20), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(50)),
             })
-        { FoldersToScan = _ => _folders, ToClipboard = _copied.Add };
+        { FoldersToScan = _ => _folders, ToClipboard = _copied.Add, ShellChanged = () => _shellChanged, StartAdmin = psi => { _adminAsked.Add(psi); return null; } };
     }
 
     public void Dispose()
@@ -198,6 +200,28 @@ public class BridgeTests : IDisposable
         var done = Ask(new { type = "cl.recycle", paths = new[] { picked } }, "cl.done");
         Assert.Equal(0, done.GetProperty("moved").GetInt32());
         Assert.True(File.Exists(mine));
+    }
+
+    [Fact]
+    public void No_admin_prompt_when_the_way_programs_start_was_changed()
+    {
+        JsonElement Clean() => Ask(new { type = "sy.clean", ids = new[] { "logs" } }, "sy.done");         // nothing is started: StartAdmin is a stand-in
+        _shellChanged = true;
+        var done = Clean();
+        Assert.False(done.GetProperty("ok").GetBoolean()); Assert.Contains("Something changed how Windows starts programs", Text(done, "note"));
+        Assert.Empty(_adminAsked);
+        _shellChanged = false;
+        Clean();
+        Assert.Equal("runas", Assert.Single(_adminAsked).Verb);
+    }
+
+    [Fact]
+    public void Folders_added_in_the_settings_count_when_undoing_an_older_cleanup()
+    {
+        var link = Junction(Path.Combine(_dir, "added"), Dir("other-drive"));
+        _settings = _settings with { DuplicateFolders = [link] };
+        var cleanup = (Cleanup)typeof(Bridge).GetField("_cleanup", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(_bridge)!;
+        Assert.Equal([link], cleanup.OlderFolders());
     }
 
     // ---------- test report ----------

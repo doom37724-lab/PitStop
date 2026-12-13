@@ -38,7 +38,7 @@ public static class SystemCleanup
             ["Delivery Optimization Files"],
             [Path.Combine(Win, @"SoftwareDistribution\DeliveryOptimization"), Path.Combine(Win, @"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache")]),
         new("windows-temp", "Windows' temporary files",
-            "Windows' own temp folder, plus temp files no app has used for a week.",
+            "Windows' own temporary files and logs that nothing has used for a week.",
             null,
             ["Temporary Files"], [Path.Combine(Win, "Temp")]),
         new("error-reports", "Error reports and crash dumps",
@@ -101,6 +101,28 @@ public static class SystemCleanup
     }
 
     /// <summary>
+    /// How Windows' cleaner is started. It finds the folders to empty through variables like %TEMP% and %WINDIR%, and any program
+    /// can change those for this account, so they're all filled in here from Windows itself. TEMP becomes Windows' own temp folder:
+    /// the owner's is already covered by "Your files", which uses the Recycle Bin.
+    /// </summary>
+    internal static ProcessStartInfo CleanerStart()
+    {
+        var sys = Environment.SystemDirectory;
+        var psi = new ProcessStartInfo(Path.Combine(sys, "cleanmgr.exe"), "/sagerun:731") { UseShellExecute = false, WorkingDirectory = sys };
+        var v = psi.Environment;
+        v["windir"] = v["SystemRoot"] = Win;
+        v["SystemDrive"] = WindowsFolders.Drive;
+        v["TEMP"] = v["TMP"] = Path.Combine(Win, "Temp");
+        v["PATH"] = sys + ";" + Win;
+        v["ProgramData"] = v["ALLUSERSPROFILE"] = WindowsFolders.ProgramData;
+        v["PUBLIC"] = WindowsFolders.Public;
+        v["USERPROFILE"] = WindowsFolders.Profile;
+        v["LOCALAPPDATA"] = WindowsFolders.LocalAppData;
+        v["APPDATA"] = WindowsFolders.AppData;
+        return psi;
+    }
+
+    /// <summary>
     /// ADMIN ONLY (run inside the admin helper). Ticks the chosen Disk Cleanup handlers under PitStop's own profile
     /// number, runs Windows' cleaner with it, then removes PitStop's ticks again. Only ids from <see cref="Items"/> are accepted.
     /// </summary>
@@ -119,7 +141,7 @@ public static class SystemCleanup
                 if (handlers.Contains(name)) k.SetValue(Flag, 2, RegistryValueKind.DWord);
                 else k.DeleteValue(Flag, throwOnMissingValue: false);
             }
-            using var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cleanmgr.exe"), "/sagerun:731") { UseShellExecute = false });
+            using var p = Process.Start(CleanerStart());
             if (p is null) return AdminExit.CleanerDidNotStart;
             bool finished = p.WaitForExit(TimeSpan.FromMinutes(45));
             // cleanmgr hands some work to child processes; give them a while to finish, but never wait forever

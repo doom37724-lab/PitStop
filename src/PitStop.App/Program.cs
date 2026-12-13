@@ -8,8 +8,9 @@ static class Program
     static int Main(string[] args)
     {
         // Admin helper: started by PitStop itself (Windows asks the owner first). It does two jobs only (all-users startup
-        // switches, and Windows' own cleaner on the leftovers that were ticked), refuses anything else, writes no files,
-        // and answers with an exit code. Anything that starts with --admin ends here: it never opens the window with admin rights.
+        // switches, and Windows' own cleaner on the leftovers that were ticked), refuses anything else, writes no files
+        // itself (.NET can be told to, see docs/admin-rights.md), and answers with an exit code.
+        // Anything that starts with --admin ends here: it never opens the window with admin rights.
         if (args.Length > 0 && args[0].StartsWith("--admin", StringComparison.OrdinalIgnoreCase))
             return (int)(args.Length == 2 && args[0] == AdminTask.Flag ? AdminTask.RunHelper(args[1]) : AdminExit.UnknownJob);
 

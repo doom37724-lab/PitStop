@@ -72,8 +72,8 @@ public static partial class UninstallCommand
     static readonly string[] FineInSystem = ["OneDriveSetup"];
 
     /// <summary>
-    /// Folder names like %ProgramFiles%, asked from Windows itself. The normal list of variables can be changed by any
-    /// program, so "%ProgramFiles%\App\unins.exe" could be pointed somewhere else.
+    /// Folder names like %ProgramFiles%, asked from Windows itself or worked out in <see cref="WindowsFolders"/>. The normal list
+    /// of variables can be changed by any program, so "%ProgramFiles%\App\unins.exe" could be pointed somewhere else.
     /// </summary>
     static string? Variable(string name) => name.ToUpperInvariant() switch
     {
@@ -83,10 +83,10 @@ public static partial class UninstallCommand
         "COMMONPROGRAMFILES(X86)" => Folder(Environment.SpecialFolder.CommonProgramFilesX86),
         "SYSTEMROOT" or "WINDIR" => WindowsDir,
         "SYSTEMDRIVE" => WindowsDir[..2],
-        "PROGRAMDATA" or "ALLUSERSPROFILE" => Folder(Environment.SpecialFolder.CommonApplicationData),
-        "LOCALAPPDATA" => Folder(Environment.SpecialFolder.LocalApplicationData),
-        "APPDATA" => Folder(Environment.SpecialFolder.ApplicationData),
-        "USERPROFILE" => Folder(Environment.SpecialFolder.UserProfile),
+        "PROGRAMDATA" or "ALLUSERSPROFILE" => WindowsFolders.ProgramData,
+        "LOCALAPPDATA" => WindowsFolders.LocalAppData,
+        "APPDATA" => WindowsFolders.AppData,
+        "USERPROFILE" => WindowsFolders.Profile,
         _ => null,
     };
 
@@ -214,6 +214,7 @@ public static partial class UninstallCommand
         string? real;
         try { using var h = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); real = RealPath(h); }
         catch { real = null; }
+        if (real is null && Native.FileIdentity.IsAppAlias(path)) return (null, "Its uninstaller is a Windows app shortcut that PitStop can't check, so it won't run it.");
         if (real is null) return (null, "PitStop can't read its uninstaller to check it, so it won't run it.");
         if (ShapeProblem(real) is not null || !real.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !IsLocalDrive(real)) return (null, "Its uninstaller really points somewhere else, so PitStop won't run it.");
         foreach (var p in new[] { Path.GetFullPath(path), real })
@@ -247,6 +248,24 @@ public static partial class UninstallCommand
     }
 
     // ---------- who can change it? ----------
+
+    /// <summary>
+    /// Asking for admin rights goes through Windows' "how to open an .exe" setting. A program can replace that for this account
+    /// (the .exe type itself, the "exefile" it stands for, or the account's chosen app for .exe), and then Windows would start
+    /// that program instead. Normally an account has none of these, so any of them counts. Unknown counts as yes.
+    /// </summary>
+    public static bool ShellChanged() => ShellChanged(Registry.CurrentUser);
+
+    internal static bool ShellChanged(RegistryKey account)
+    {
+        try
+        {
+            foreach (var path in new[] { @"Software\Classes\.exe", @"Software\Classes\exefile", @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.exe\UserChoice" })
+                using (var k = account.OpenSubKey(path)) if (k is not null) return true;
+            return false;
+        }
+        catch { return true; }
+    }
 
     static readonly Lazy<bool> IsTerminalServerUser = new(() =>
     {
