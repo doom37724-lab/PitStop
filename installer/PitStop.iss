@@ -40,6 +40,8 @@ PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 ; ask again on an update, so a "just for me" PitStop can be moved to the safer place
 UsePreviousPrivileges=no
+; ticks from last time would switch "start with Windows" back on after the owner switched it off; leaving a box empty removes nothing
+UsePreviousTasks=no
 ; HKCU and {localappdata} are only used for the account that runs Setup; see ssPostInstall for the other case
 UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
@@ -113,10 +115,11 @@ begin
       'Continue installing?', mbConfirmation, MB_YESNO, IDYES) = IDYES;
 end;
 
-// Installing for everyone always goes to Program Files: in another folder, normal programs could change PitStop's files.
+// Installing for everyone goes to Program Files: in another folder, normal programs could change PitStop's files.
+// The folder page only shows when an earlier "everyone" install (or /DIR=) chose another place.
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = wpSelectDir) and IsAdminInstallMode();
+  Result := (PageID = wpSelectDir) and IsAdminInstallMode() and (Pos(Lowercase(ExpandConstant('{commonpf}\')), Lowercase(WizardDirValue())) = 1);
 end;
 
 // ---- Keeping the undo history and settings ----
@@ -210,7 +213,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   code: Integer;
-  params: String;
+  params, why: String;
 begin
   // For everyone: Setup has admin rights and may even run as another account, so it stays out of the owner's own folders.
   // PitStop does that part itself, as the owner: it removes an old "just for me" copy and sets "start with Windows".
@@ -218,9 +221,14 @@ begin
   if (CurStep = ssPostInstall) and IsAdminInstallMode() then begin
     params := '--after-install';
     if WizardIsTaskSelected('startup') then params := params + ' --startup';
-    if not ExecAsOriginalUser(ExpandConstant('{app}\PitStop.exe'), params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, code) or (code <> 0) then
+    if not ExecAsOriginalUser(ExpandConstant('{app}\PitStop.exe'), params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, code) or (code <> 0) then begin
+      if code = 2 then
+        why := 'PitStop is not in Program Files, so your old copy was left alone.'
+      else
+        why := 'To finish: quit PitStop from its icon by the clock if it is open, then run this installer again by double-clicking it (not with "Run as administrator").';
       SuppressibleMsgBox('PitStop is installed, but your old "just for me" copy could not be removed yet.' + #13#10#13#10 +
-        'Nothing is lost. PitStop tries again the next time you open it from the Start menu.', mbInformation, MB_OK, IDOK);
+        why + #13#10#13#10 + 'Nothing is lost. Please do not uninstall the old copy yourself: older versions delete your undo history.', mbInformation, MB_OK, IDOK);
+    end;
   end;
 end;
 

@@ -19,12 +19,29 @@ static class Program
         {
             var moved = new JustMeCopy().Move();
             if (args.Contains("--startup", StringComparer.OrdinalIgnoreCase)) Bridge.SetStartWithWindows(true);
-            return moved is MoveResult.NothingToDo or MoveResult.Moved ? 0 : 1;
+            return moved switch { MoveResult.NothingToDo or MoveResult.Moved => 0, MoveResult.NotProtected => 2, _ => 1 };
         }
         // Still an old "just for me" copy? Then that didn't work at install time: try again, unless a PitStop is open
         // (its uninstaller would refuse).
-        if (Mutex.TryOpenExisting(@"Local\PitStop.SingleInstance", out var open)) open.Dispose();
-        else try { new JustMeCopy().Move(); } catch (Exception ex) { ErrorLog.Shared.Add("moving from the just-for-me copy", ex); }
+        if (Mutex.TryOpenExisting(@"Local\PitStop.SingleInstance", out var open))
+        {
+            open.Dispose();
+            if (!args.Contains("--clock", StringComparer.OrdinalIgnoreCase) && new JustMeCopy().OldOneIsOpen)
+            {
+                MessageBox.Show("Your old PitStop is still open. Right-click its icon by the clock, choose Quit PitStop, then open PitStop again.\n\nThe new one then takes over, with your undo history and settings.",
+                    "PitStop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 0;
+            }
+        }
+        else try
+        {
+            if (new JustMeCopy().Move(again: false) == MoveResult.StillRunning)
+            {
+                MessageBox.Show("The old PitStop is still being removed. Your undo history is safe. Open PitStop again in a few minutes.", "PitStop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 0;
+            }
+        }
+        catch (Exception ex) { ErrorLog.Shared.Add("moving from the just-for-me copy", ex); }
 
         // Only one PitStop at a time: opening it again just brings the running one to the front.
         bool startHidden = args.Any(a => a.Equals("--clock", StringComparison.OrdinalIgnoreCase)); // used by "start with Windows"

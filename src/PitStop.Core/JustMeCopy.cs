@@ -4,12 +4,14 @@ using Microsoft.Win32;
 
 namespace PitStop.Core;
 
-public enum MoveResult { NothingToDo, Moved, OpenedAsAdmin, HistoryInUse, OldCopyStayed }
+public enum MoveResult { NothingToDo, Moved, OpenedAsAdmin, HistoryInUse, OldCopyStayed, StillRunning, NotProtected, TriedBefore }
 
 /// <summary>
 /// When PitStop was installed "just for me" and is now installed for everyone (in Program Files), there would be two of them.
 /// The new one removes the old one with the old one's own uninstaller, and keeps the undo history, the settings and
-/// "start with Windows". This runs as the owner, never with admin rights: the old copy is in a folder any program can change.
+/// "start with Windows". This runs as the owner, without admin rights: the old copy is in a folder any program can change.
+/// (An old copy whose own installer was started with "Run as administrator" asks Windows for them itself. That can't be
+/// prevented from here, so after a No it isn't tried again by itself, only by running the installer again.)
 /// </summary>
 public sealed partial class JustMeCopy
 {
@@ -25,45 +27,60 @@ public sealed partial class JustMeCopy
     public string Exe { get; init; } = Environment.ProcessPath ?? "";
     public Func<string, bool> OthersCanChange { get; init; } = UninstallCommand.OthersCanChange;
     public Func<bool> StartedAsAdmin { get; init; } = () => Native.Elevation.StartedAsAdmin;
-    public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(2);
+    /// <summary>Only a stuck uninstaller takes this long. A Windows admin prompt gives up by itself after two minutes.</summary>
+    public TimeSpan Patience { get; init; } = TimeSpan.FromMinutes(10);
+    string Tried => Path.Combine(Data, "old-copy-stayed.txt");
 
     public static string StartCommand(string exe) => $"\"{exe}\" --clock";
 
-    public MoveResult Move()
+    /// <summary>Is the PitStop that's open right now the old one? Then opening the new one would only bring the old one to the front.</summary>
+    public bool OldOneIsOpen => Find() is var (_, folder) && !Same(folder, Path.GetDirectoryName(Exe) ?? "") && Running("PitStop", Path.Combine(folder, "PitStop.exe"), unknown: false);
+
+    /// <param name="again">Also when it failed before (the installer does; an ordinary start doesn't keep asking).</param>
+    public MoveResult Move(bool again = true)
     {
         // two at once (say, the installer and "start with Windows") would fight over the history
         using var one = new Mutex(false, @"Local\PitStop.Moving." + RunName);
-        try { if (!one.WaitOne(Patience)) return MoveResult.OldCopyStayed; } catch (AbandonedMutexException) { }
-        try { return MoveAlone(); }
+        try { if (!one.WaitOne(Patience)) return MoveResult.StillRunning; } catch (AbandonedMutexException) { }
+        try { return MoveAlone(again); }
         finally { one.ReleaseMutex(); }
     }
 
-    MoveResult MoveAlone()
+    MoveResult MoveAlone(bool again)
     {
         if (Find() is not var (uninstaller, folder)) { PutBackLeftovers(); return MoveResult.NothingToDo; }
         if (Same(folder, Path.GetDirectoryName(Exe) ?? "")) { PutBackLeftovers(); return MoveResult.NothingToDo; }   // this IS the just-me copy
-        if (OthersCanChange(Exe)) return MoveResult.NothingToDo;                                                     // only ever move to a protected place
-        if (StartedAsAdmin()) return MoveResult.OpenedAsAdmin;
+        if (OthersCanChange(Exe)) return MoveResult.NotProtected;                                                    // only ever move to a protected place
+        // still busy from an earlier try: putting the history back now would let it delete the history after all
+        if (Running(Path.GetFileNameWithoutExtension(uninstaller), uninstaller, unknown: true)) return MoveResult.StillRunning;
         PutBackLeftovers();
 
+        // From now on Windows starts the new copy, even if the rest doesn't work: otherwise the old one would open first
+        // every time, and the new one could never finish this.
         object? run = Read(RunKey), approved = Read(ApprovedKey);
+        if (run is not null) Write(RunKey, StartCommand(Exe), RegistryValueKind.String);
+        if (StartedAsAdmin()) return MoveResult.OpenedAsAdmin;
+        if (!again && File.Exists(Tried)) return MoveResult.TriedBefore;
+
         // PitStop 0.3.1 and older delete the whole data folder when they're uninstalled. The installer knows this folder name
         // too, so if the PC stops halfway, the next start or install puts the history back.
         var aside = Data + ".kept-" + DateTime.Now.ToString("yyyyMMddHHmmss");
         if (!MoveItems(Data, aside)) { PutBack(aside); return MoveResult.HistoryInUse; }
-        bool gone = false;
-        try { gone = Uninstall(uninstaller); }
-        finally
+        bool? gone = Uninstall(uninstaller);
+        if (run is not null) // the old uninstaller also removes the startup entry: give it back
         {
-            PutBack(aside);
-            // the old uninstaller also removes the startup entry: give it back, for whichever copy is left
-            if (run is string old)
-            {
-                Write(RunKey, gone ? StartCommand(Exe) : old, RegistryValueKind.String);
-                if (approved is byte[] b) Write(ApprovedKey, b, RegistryValueKind.Binary);
-            }
+            Write(RunKey, StartCommand(Exe), RegistryValueKind.String);
+            if (approved is byte[] b) Write(ApprovedKey, b, RegistryValueKind.Binary);
         }
-        return gone ? MoveResult.Moved : MoveResult.OldCopyStayed;
+        if (gone is null) return MoveResult.StillRunning; // the history waits next door until that uninstaller has stopped
+        PutBack(aside);
+        try
+        {
+            if (gone == true) File.Delete(Tried);
+            else { Directory.CreateDirectory(Data); File.WriteAllText(Tried, "The old just-for-me PitStop couldn't be removed. Run the PitStop installer again to retry."); }
+        }
+        catch { }
+        return gone == true ? MoveResult.Moved : MoveResult.OldCopyStayed;
     }
 
     /// <summary>The old copy's own uninstaller, only when it really sits in the old copy's folder.</summary>
@@ -77,22 +94,36 @@ public sealed partial class JustMeCopy
         return Same(folder, place) && File.Exists(file) ? (file, folder) : null;
     }
 
-    bool Uninstall(string uninstaller)
+    /// <summary>true = gone, false = it stopped and the old copy is still there, null = still busy.</summary>
+    bool? Uninstall(string uninstaller)
     {
         var watch = Stopwatch.StartNew();
         try
         {
             using var p = Process.Start(new ProcessStartInfo(uninstaller, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = false, WorkingDirectory = Path.GetTempPath() });
-            if (p is null || !p.WaitForExit(Patience) || p.ExitCode != 0) return false;
+            if (p is null) return false;
+            if (!p.WaitForExit(Patience)) return null;
+            if (p.ExitCode != 0) return false;
         }
         catch (Exception ex) { ErrorLog.Shared.Add("removing the old just-for-me copy", ex); return false; }
         // it finishes its work in a second copy of itself, which deletes the uninstaller last
         while (Listed() || File.Exists(uninstaller))
         {
-            if (watch.Elapsed > Patience) return !Listed();
+            if (watch.Elapsed > Patience) return Listed() ? null : true;
             Thread.Sleep(100);
         }
         return true;
+    }
+
+    /// <param name="unknown">The answer when Windows won't say where a program with this name runs from.</param>
+    static bool Running(string name, string file, bool unknown)
+    {
+        foreach (var p in Process.GetProcessesByName(name))
+            using (p)
+                try { if (p.MainModule?.FileName is { } f ? Same(f, file) : unknown) return true; }
+                catch (InvalidOperationException) { } // it just closed
+                catch { if (unknown) return true; }
+        return false;
     }
 
     bool Listed() { using var k = Account.OpenSubKey(UninstallKey); return k is not null; }

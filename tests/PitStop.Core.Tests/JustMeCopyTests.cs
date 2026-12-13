@@ -101,8 +101,11 @@ public class JustMeCopyTests : IDisposable
     {
         if (!InstallOld()) return;
         Use();
-        Assert.Equal(MoveResult.NothingToDo, Mover(exposed: true).Move());
+        var before = RunEntry();
+        Assert.Equal(MoveResult.NotProtected, Mover(exposed: true).Move());
+        Assert.Equal(before, RunEntry());
         Assert.Equal(MoveResult.OpenedAsAdmin, Mover(admin: true).Move());
+        Assert.Equal($"\"{NewExe}\" --clock", RunEntry()); // so the new one starts next time and can finish the move
         Assert.Equal(MoveResult.NothingToDo, Mover(exe: Path.Combine(App, "PitStop.exe")).Move()); // the just-me copy never removes itself
         Assert.True(File.Exists(Path.Combine(App, "PitStop.exe")));
         AssertKept();
@@ -126,10 +129,35 @@ public class JustMeCopyTests : IDisposable
         Use(); Directory.CreateDirectory(App);
         File.WriteAllText(Path.Combine(App, "unins000.exe"), "not a program");
         Register(Path.Combine(App, "unins000.exe"));
-        var before = RunEntry();
         Assert.Equal(MoveResult.OldCopyStayed, Mover().Move());
         AssertKept();
-        Assert.Equal(before, RunEntry());
+        Assert.Equal($"\"{NewExe}\" --clock", RunEntry());
+        Assert.Equal(MoveResult.TriedBefore, Mover().Move(again: false)); // an ordinary start doesn't keep trying
+        Assert.Equal(MoveResult.OldCopyStayed, Mover().Move());           // the installer does
+    }
+
+    [Fact]
+    public void The_history_stays_away_from_an_uninstaller_that_is_still_busy()
+    {
+        Use(); Directory.CreateDirectory(App);
+        // the dummy app stands in for an uninstaller that hangs: it keeps running until it's stopped
+        var built = Path.GetFullPath(Path.Combine(Here(), "..", "PitStopDummy", "bin", "Debug", "net10.0-windows"));
+        foreach (var f in Directory.GetFiles(built, "PitStopDummy.*")) File.Copy(f, Path.Combine(App, Path.GetFileName(f)));
+        var un = Path.Combine(App, "unins000.exe"); File.Move(Path.Combine(App, "PitStopDummy.exe"), un);
+        Register(un);
+        var quick = new JustMeCopy { UninstallKey = Uninstall, RunKey = Key + @"\Run", ApprovedKey = Key + @"\Approved", RunName = _tag, Data = Data, Exe = NewExe,
+            OthersCanChange = _ => false, StartedAsAdmin = () => false, Patience = TimeSpan.FromSeconds(1) };
+        try
+        {
+            Assert.Equal(MoveResult.StillRunning, quick.Move());
+            Assert.False(File.Exists(History));
+            Assert.Equal(MoveResult.StillRunning, quick.Move(again: false)); // and it isn't started twice, or given the history back
+            Assert.False(File.Exists(History));
+        }
+        finally { foreach (var p in Process.GetProcessesByName("unins000")) using (p) if (p.MainModule?.FileName == un) { p.Kill(); p.WaitForExit(); } }
+        File.WriteAllText(un, "not a program");
+        Assert.Equal(MoveResult.OldCopyStayed, quick.Move());
+        AssertKept(); // back as soon as it has stopped
     }
 
     [Fact]

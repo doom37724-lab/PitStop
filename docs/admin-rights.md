@@ -40,9 +40,9 @@ A bad program that is already in your account can also do harm without PitStop, 
 
 ## What 0.3.3 does
 
-The installer now recommends **For everyone on this PC**. PitStop then goes in Program Files, where changing its files needs admin rights. That closes gap 1 for those installs. "Just for me" is still there for people without the admin password, and gap 1 stays open for them. Gap 2 stays open for both.
+The installer now recommends **For everyone on this PC**. PitStop then goes in Program Files, where changing its files needs admin rights. That closes gap 1 for those installs. (An "everyone" install that was put in another folder earlier stays there, so gap 1 can stay open for it.) "Just for me" is still there for people without the admin password, and gap 1 stays open for them. Gap 2 stays open for both.
 
-An old "just for me" copy moves over by itself. The installer has admin rights, so it stays out of that job: it starts the new PitStop as the normal user, and that copy removes the old one with the old one's own uninstaller. The undo history, settings and "start with Windows" are kept.
+An old "just for me" copy moves over by itself. The installer has admin rights, so it stays out of that job: it starts the new PitStop as the normal user, and that copy removes the old one with the old one's own uninstaller. The undo history, settings and "start with Windows" are kept. If the old copy was once installed with "Run as administrator", its uninstaller asks Windows for admin rights itself; saying No is fine and leaves the old copy there.
 
 Uninstalling an "everyone" copy does run with admin rights and removes the screen's cache in your account. It refuses to follow a folder link there. A change in the split second after looking isn't caught.
 
