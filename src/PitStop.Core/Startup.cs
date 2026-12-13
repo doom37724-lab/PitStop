@@ -153,15 +153,18 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     /// The admin helper only ever writes Windows' startup on/off switches: anything else is refused,
     /// so the elevated helper can't be misused to change other parts of the system.
     /// </summary>
-    public static bool IsAllowedAdminWrite(RegWrite w) =>
-        w.Machine && AdminKeys.Contains(w.Key, StringComparer.OrdinalIgnoreCase) && !string.IsNullOrEmpty(w.Name) &&
-        (w.Bytes is null || w.Bytes.Length == 12); // any 12-byte switch: undo puts back whatever was there before
+    public static bool IsAllowedAdminWrite(RegWrite w) => AdminTask.CheckWrite(w) == AdminExit.Done;
 
-    /// <summary>The only keys the admin helper may write: the all-users on/off switches Task Manager uses.</summary>
-    static readonly string[] AdminKeys = [Approved + "Run", Approved + "Run32", Approved + "StartupFolder"];
+    /// <summary>The only lists the admin helper may write: the all-users on/off switches Task Manager uses.</summary>
+    static readonly string[] AdminLists = ["Run", "Run32", "StartupFolder"];
+
+    /// <summary>The short name the admin helper is given for a registry key, or null if it may not touch that key.</summary>
+    public static string? AdminListFor(string? key) => AdminLists.FirstOrDefault(l => string.Equals(Approved + l, key, StringComparison.OrdinalIgnoreCase));
+    /// <summary>The other way round: the helper builds the registry key itself, from this fixed list only.</summary>
+    public static string? AdminKeyFor(string? list) => AdminLists.Contains(list) ? Approved + list : null;
 
     /// <summary>Apply registry writes in this process (used for your own account, and by the admin helper).</summary>
-    public static (bool ok, string? error) Apply(List<RegWrite> writes)
+    public static (bool ok, string? error) Apply(IReadOnlyList<RegWrite> writes)
     {
         try
         {

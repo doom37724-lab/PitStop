@@ -214,6 +214,7 @@ public sealed class MainForm : Form
         try { await StartWebAsync(); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            ErrorLog.Shared.Add("opening the window", ex);
             // e.g. the WebView2 folder is locked or damaged (StartWebAsync has already let go of the half-made page)
             if (_showing)
                 MessageBox.Show(this, "PitStop couldn't open its window: " + ex.Message + "\n\nClose PitStop from its icon by the clock and open it again.",
@@ -236,6 +237,13 @@ public sealed class MainForm : Form
             return;
         }
 
+#if !DEBUG
+        // Windows lets these variables change how the page's browser starts (like opening a debugging door that other programs
+        // can use to drive the page). They're only for developers, so this copy of PitStop forgets them.
+        foreach (var name in new[] { "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER",
+            "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER", "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER" })
+            Environment.SetEnvironmentVariable(name, null);
+#endif
         var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Bg };
         _web = web;
         Controls.Add(web);
@@ -320,6 +328,7 @@ public sealed class MainForm : Form
                 }
                 catch (Exception ex)
                 {
+                    ErrorLog.Shared.Add("reading the PC's numbers", ex);
                     if (showing && _pageReady)
                         json = JsonSerializer.Serialize(new { type = "error", text = "PitStop couldn't read your PC's numbers: " + ex.Message }, View.Json);
                 }
@@ -366,7 +375,7 @@ public sealed class MainForm : Form
                             "PitStop's weekly check found old and duplicate files. Click to look. Nothing is removed until you pick it.", ToolTipIcon.None);
                     });
             }
-            catch { /* a weekly look is nice-to-have; never crash over it */ }
+            catch (Exception ex) { ErrorLog.Shared.Add("the weekly check", ex); } // nice-to-have; never crash over it
             finally { _weeklyRunning = 0; }
         });
     }

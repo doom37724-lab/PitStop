@@ -1,0 +1,6 @@
+<Project>
+  <!-- The version friends install must not carry the folder names of the PC it was built on (they can hold a person's name) -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PathMap>$(MSBuildThisFileDirectory)=/PitStop/src/</PathMap>
+  </PropertyGroup>
+</Project>
