@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using PitStop.Core.Native;
 
 namespace PitStop.Core;
 
@@ -46,6 +47,7 @@ public sealed class Cleanup(History history) : IUndoer
     {
         var items = new List<CleanupItem>();
         var now = DateTime.Now;
+        RememberRoots(f);
 
         progress?.Report((5, "Looking at temporary files…"));
         foreach (var file in Files(f.Temp, ct))
@@ -90,18 +92,19 @@ public sealed class Cleanup(History history) : IUndoer
         }
 
         progress?.Report((70, "Looking for duplicate files…"));
-        var dups = FindDuplicates(candidates, progress, ct).ToList();
-        var dupPaths = dups.Select(x => x.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var keptPaths = dups.Select(x => x.DuplicateOf!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var taken = new HashSet<FileKey>();   // the duplicates and the copies PitStop keeps
+        var dups = FindDuplicates(candidates, taken, progress, ct).ToList();
         // A duplicate is shown once, as a duplicate. The copy PitStop keeps is not offered anywhere else,
         // so ticking two lists can never send both copies to the Recycle Bin.
-        items.RemoveAll(i => dupPaths.Contains(i.Path) || keptPaths.Contains(i.Path));
+        // Compared by real file, not by name: one file can be reached by two paths (a moved Downloads folder) or have two names.
+        // A file with a second name (a hard link) is left out everywhere: removing one name frees no space.
+        items.RemoveAll(i => { ct.ThrowIfCancellationRequested(); return FileIdentity.Read(i.Path) is not { Names: 1 } file || !taken.Add(file.Key); });
         items.AddRange(dups);
         progress?.Report((100, "Done"));
         return items;
     }
 
-    IEnumerable<CleanupItem> FindDuplicates(IEnumerable<FileInfo> candidates, IProgress<(int, string)>? progress, CancellationToken ct)
+    IEnumerable<CleanupItem> FindDuplicates(IEnumerable<FileInfo> candidates, HashSet<FileKey> taken, IProgress<(int, string)>? progress, CancellationToken ct)
     {
         var files = candidates
             .Where(fi => !IsCloudOnly(fi))   // never open online-only cloud files (it would download them)
@@ -113,12 +116,23 @@ public sealed class Cleanup(History history) : IUndoer
             ct.ThrowIfCancellationRequested();
             progress?.Report((70 + 29 * done++ / Math.Max(1, files.Count), $"Comparing files ({done} of {files.Count} groups)…"));
             // quick check first (start + end of the file), full read only for files that still look the same
-            var maybe = sameSize.GroupBy(QuickHash).Where(g => g.Key is not null && g.Count() > 1).SelectMany(g => g);
+            // One file under two names is not a duplicate of itself, so names of the same file count once (and aren't read twice).
+            var real = sameSize.Select(fi => (fi, facts: FileIdentity.Read(fi.FullName))).Where(x => x.facts is not null)
+                .DistinctBy(x => x.facts!.Value.Key).ToDictionary(x => x.fi, x => x.facts!.Value);
+            if (real.Count < 2) continue;
+            var maybe = real.Keys.GroupBy(QuickHash).Where(g => g.Key is not null && g.Count() > 1).SelectMany(g => g);
             foreach (var same in maybe.GroupBy(Hash).Where(g => g.Key is not null && g.Count() > 1))
             {
                 var keep = same.OrderBy(fi => fi.CreationTime).First();   // keep the oldest copy
-                foreach (var dup in same.Where(fi => fi != keep))
+                // a copy with a second name frees nothing, so it's never offered (but it can be the copy that's kept)
+                var offer = same.Where(fi => fi != keep && real[fi].Names == 1).ToList();
+                if (offer.Count == 0) continue;
+                taken.Add(real[keep].Key);
+                foreach (var dup in offer)
+                {
+                    taken.Add(real[dup].Key);
                     yield return new(dup.FullName, Duplicates, dup.Length, $"Same as {keep.Name} in {ShortDir(keep.DirectoryName)}", Cloud(dup), keep.FullName);
+                }
             }
         }
     }
@@ -144,28 +158,47 @@ public sealed class Cleanup(History history) : IUndoer
 
     // ---------- making the change ----------
 
-    sealed record Moved(List<BinEntry>? Files);
+    /// <summary>RealPaths = the paths are the files' real places, links followed (since 0.3.2). Older records may go through a link.</summary>
+    sealed record Moved(List<BinEntry>? Files, bool RealPaths = false);
     /// <summary>What <see cref="Recycle"/> records before it starts (so a crash midway can still be undone).</summary>
-    sealed record PlannedFiles(List<string>? Planned);
+    sealed record PlannedFiles(List<string>? Planned, bool RealPaths = false);
 
-    /// <summary>Move the picked files to the Recycle Bin. Recorded first; afterwards the record lists exactly what moved.</summary>
-    public (Change change, int moved, long bytes, List<(string path, string why)> skipped) Recycle(IReadOnlyCollection<string> paths, nint owner = 0)
+    /// <summary>The folders scans started from, and where each one really was then.</summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _roots = new(StringComparer.OrdinalIgnoreCase);
+
+    static string RootName(string p) => System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(p));
+
+    void RememberRoots(CleanupFolders f)
     {
+        foreach (var r in f.DuplicateFolders.Concat(f.Drives).Append(f.Temp).Append(f.Downloads).Where(Directory.Exists))
+            _roots[RootName(r)] = FileIdentity.RealFolder(r);
+    }
+
+    /// <summary>
+    /// Move the picked files to the Recycle Bin. Recorded first; afterwards the record lists exactly what moved.
+    /// trustedRoots = the folders the scan started from: only those may be reached through a link, and only while they still
+    /// lead where they did during the scan. Left out, the folders this Cleanup scanned are used.
+    /// </summary>
+    public (Change change, int moved, long bytes, List<(string path, string why)> skipped) Recycle(IReadOnlyCollection<string> paths, nint owner = 0, IEnumerable<string>? trustedRoots = null)
+    {
+        var roots = (trustedRoots ?? _roots.Keys).Select(RootName).Select(r => new TrustedRoot(r, _roots.GetValueOrDefault(r))).ToList();
+        // the plan holds the files' real places, because that's what the Recycle Bin will list them under
+        var plan = paths.Select(p => { var (real, _, hold) = PathGuard.CheckFile(p, roots); hold?.Dispose(); return real ?? p; }).ToList();
         var names = paths.Take(30).Select(System.IO.Path.GetFileName).Select(n => n ?? "").ToList();
         if (paths.Count > 30) names.Add($"…and {paths.Count - 30} more");
-        var change = history.Begin(ChangeKind, $"Moved {paths.Count} file{(paths.Count == 1 ? "" : "s")} to the Recycle Bin", names, new { Planned = paths });
-        var (moved, skipped) = RecycleBin.Recycle(paths, owner);
+        var change = history.Begin(ChangeKind, $"Moved {paths.Count} file{(paths.Count == 1 ? "" : "s")} to the Recycle Bin", names, new PlannedFiles(plan, true));
+        var (moved, skipped) = RecycleBin.Recycle(paths, owner, roots);
         long bytes = moved.Sum(m => m.Size);
         var state = moved.Count == paths.Count ? ChangeState.Done : moved.Count == 0 ? ChangeState.Failed : ChangeState.PartlyDone;
         change = history.Finish(change.Id, state,
             skipped.Count == 0 ? $"{Explain.Bytes(bytes)} moved. Space is freed when you empty the Recycle Bin." : $"{moved.Count} moved, {skipped.Count} left alone.",
-            new Moved(moved));
+            new Moved(moved, true));
         return (change, moved.Count, bytes, skipped);
     }
 
     public (bool ok, string note) Undo(Change c)
     {
-        var files = History.Read<Moved>(c).Files;
+        var (files, realPaths) = History.Read<Moved>(c);
         if (files is null)
         {
             // PitStop stopped before it could note what moved: find the planned files in the Recycle Bin instead.
@@ -174,10 +207,17 @@ public sealed class Cleanup(History history) : IUndoer
             files = found.Values.ToList();
             if (files.Count == 0) return (true, "Nothing from this change was in the Recycle Bin, so there was nothing to put back.");
         }
-        var (n, problems) = RecycleBin.Restore(files);
+        var (n, problems) = RecycleBin.Restore(files, realPaths ? null : OlderRoots());
         return problems.Count == 0
             ? (true, $"Put back {n} file{(n == 1 ? "" : "s")} where they were.")
             : (false, $"Put back {n} of {files.Count}. " + string.Join(" ", problems.Take(5)) + (problems.Count > 5 ? $" (+{problems.Count - 5} more)" : ""));
+    }
+
+    /// <summary>Records from before 0.3.2 kept the path as the owner saw it, so a moved Downloads, Desktop or temp folder is allowed for those.</summary>
+    static List<TrustedRoot> OlderRoots()
+    {
+        var f = CleanupFolders.Default();
+        return f.DuplicateFolders.Append(f.Temp).Where(d => d.Length > 0).Select(d => new TrustedRoot(d)).ToList();
     }
 
     // ---------- helpers ----------
@@ -247,7 +287,7 @@ public sealed class Cleanup(History history) : IUndoer
             foreach (var fi in files) yield return fi;
             foreach (var sub in subs)
                 if (!sub.Name.StartsWith('.') && !sub.Name.StartsWith('$') && (sub.Attributes & FileAttributes.Hidden) == 0
-                    && !SkipFolderNames.Contains(sub.Name) && !DriveSkipNames.Contains(sub.Name))
+                    && !SkipFolderNames.Contains(sub.Name) && !DriveSkipNames.Contains(sub.Name) && !PathGuard.IsProtected(sub.FullName))
                     stack.Push((sub, false));
         }
     }
