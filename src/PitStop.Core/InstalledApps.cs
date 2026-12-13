@@ -101,6 +101,12 @@ public sealed partial class InstalledApps(History history) : IUndoer
     /// <summary>The list as it is now, for looking only: unlike <see cref="List"/> it doesn't count as what the owner was shown.</summary>
     public List<InstalledApp> ListOnly() => ReadList();
 
+    /// <summary>
+    /// For the checkup: the same list, read from Windows' list of apps only. Each app's folder is taken as that list writes it and
+    /// is never looked at, so no drive is touched (a resting hard disk isn't woken). No uninstall details.
+    /// </summary>
+    public List<InstalledApp> ListFromRegistryOnly() => ReadList(look: false);
+
     public List<InstalledApp> List()
     {
         var list = ReadList();
@@ -110,16 +116,16 @@ public sealed partial class InstalledApps(History history) : IUndoer
 
     static string IdStart(string path, bool perUser) => $"{(perUser ? "HKCU" : "HKLM")}\\{path}\\";
 
-    List<InstalledApp> ReadList()
+    List<InstalledApp> ReadList(bool look = true)
     {
         var list = new List<InstalledApp>();
-        var launchers = FindLaunchers();
+        var launchers = look ? FindLaunchers() : new Launchers(null, null);
         foreach (var (root, path, perUser) in Places)
         {
             using var key = root.OpenSubKey(path);
             if (key is null) continue;
             foreach (var sub in key.GetSubKeyNames())
-                if (ReadEntry(key, sub, IdStart(path, perUser) + sub, perUser, launchers) is { } app) list.Add(app);
+                if (ReadEntry(key, sub, IdStart(path, perUser) + sub, perUser, launchers, look) is { } app) list.Add(app);
         }
         // the 32-bit and 64-bit lists can mention the same app twice under the same key name
         list = list.DistinctBy(a => (a.Name, a.Version, a.Uninstall)).ToList();
@@ -130,7 +136,7 @@ public sealed partial class InstalledApps(History history) : IUndoer
     }
 
     /// <summary>One entry of the list, or null when Windows wouldn't show it either.</summary>
-    static InstalledApp? ReadEntry(RegistryKey parent, string sub, string id, bool perUser, Launchers launchers)
+    static InstalledApp? ReadEntry(RegistryKey parent, string sub, string id, bool perUser, Launchers launchers, bool look = true)
     {
         try
         {
@@ -148,8 +154,9 @@ public sealed partial class InstalledApps(History history) : IUndoer
                 installed, bytes, uninstall, perUser, GroupName(name))
             {
                 QuietUninstall = k.GetValue("QuietUninstallString", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
-                Location = FindLocation(k.GetValue("InstallLocation") as string, uninstall, k.GetValue("DisplayIcon") as string, launchers),
-                EntryChangeable = !perUser && UninstallCommand.OthersCanChange(k),
+                Location = look ? FindLocation(k.GetValue("InstallLocation") as string, uninstall, k.GetValue("DisplayIcon") as string, launchers)
+                    : WrittenLocation(k.GetValue("InstallLocation") as string),
+                EntryChangeable = look && !perUser && UninstallCommand.OthersCanChange(k),
             };
         }
         catch { return null; }
@@ -471,6 +478,20 @@ public sealed partial class InstalledApps(History history) : IUndoer
             return System.Text.Encoding.ASCII.GetString(buf, 0, n).Contains(marker, StringComparison.Ordinal);
         }
         catch { return false; }
+    }
+
+    /// <summary>InstallLocation as Windows' list writes it, tidied up as text only (nothing on the drive is looked at). Only "X:\folder" paths.</summary>
+    static string? WrittenLocation(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return null;
+        try
+        {
+            dir = Environment.ExpandEnvironmentVariables(dir.Trim().Trim('"'));
+            if (dir.Length < 4 || !char.IsAsciiLetter(dir[0]) || dir[1] != ':' || dir[2] is not ('\\' or '/')) return null;
+            dir = Path.GetFullPath(dir).TrimEnd('\\');
+            return dir.Count(c => c == '\\') >= 1 ? dir : null;
+        }
+        catch { return null; }
     }
 
     /// <summary>The app's folder: InstallLocation, else where its uninstaller or icon lives. Never a drive root or a shared folder.</summary>

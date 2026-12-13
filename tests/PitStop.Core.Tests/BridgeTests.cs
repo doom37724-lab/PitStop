@@ -19,6 +19,7 @@ public class BridgeTests : IDisposable
     readonly List<JsonElement> _answers = [];
     readonly List<string> _copied = [];
     readonly List<string> _links = [];
+    readonly List<string> _opened = [];
     readonly Bridge _bridge;
     readonly List<ProcessStartInfo> _adminAsked = [];
     bool _shellChanged;
@@ -36,7 +37,8 @@ public class BridgeTests : IDisposable
                 Places = [(Registry.CurrentUser, _key, true)], Start = psi => _start(psi), RunningAsAdmin = () => false, FindLaunchers = () => new(null, null),
                 Wait = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(20), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(50)),
             })
-        { FoldersToScan = _ => _folders, ToClipboard = _copied.Add, ShellChanged = () => _shellChanged, StartAdmin = psi => { _adminAsked.Add(psi); return null; } };
+        { FoldersToScan = _ => _folders, ToClipboard = _copied.Add, ShellChanged = () => _shellChanged, StartAdmin = psi => { _adminAsked.Add(psi); return null; },
+          CheckupReader = new MadeUpPc(), OpenUri = u => { lock (_opened) _opened.Add(u); }, CheckupTimeLimit = TimeSpan.FromSeconds(10) };
     }
 
     public void Dispose()
@@ -235,6 +237,43 @@ public class BridgeTests : IDisposable
         Assert.True(Ask(new { type = "rp.copy", text = "from the page" }, "rp.copied").GetProperty("ok").GetBoolean());
         Assert.Equal([shown!], _copied);
         Assert.Contains(typeof(Bridge).Assembly.GetName().Version!.ToString(3), shown);
+    }
+
+    // ---------- checkup ----------
+
+    /// <summary>A made-up PC with a nasty screen name and one screen below its best rate.</summary>
+    sealed class MadeUpPc : ICheckupReader
+    {
+        public IReadOnlyList<MonitorReading>? Monitors() => [new("<img src=x onerror=alert(1)>", false, 1920, 1080, 60, 144)];
+        public IReadOnlyList<MemoryModule>? Memory() => null;
+        public IReadOnlyList<DriveSpace>? Drives() => [new(@"C:\", null, 500L << 30, 300L << 30, true)];
+        public IReadOnlyList<DiskReading>? Disks() => [new(0, "Made-up disk", ["C:"], StorageBus.Nvme, false, false, false, false)];
+        public PowerReading? Power() => new(null, false, false, PowerPlan.Balanced, null, PowerMode.None);
+        public RestartReading? Restart() => new(TimeSpan.FromDays(1), true);
+    }
+
+    [Fact]
+    public void Checkup_answers_with_every_check_and_opens_only_pages_from_its_own_list()
+    {
+        var items = Ask(new { type = "ck.run" }, "ck.list").GetProperty("items").EnumerateArray().ToList();
+        Assert.Equal(["refresh", "memory", "games", "space", "health", "power", "restart"], items.Select(i => Text(i, "id")));
+        var refresh = items[0];
+        Assert.Equal("look", Text(refresh, "verdict"));
+        Assert.Equal("Open display settings", Text(refresh, "settings"));
+        Assert.Contains("<img", Text(refresh, "found"));            // the name comes as it is; the page shows it as plain text
+        Assert.Equal("unknown", Text(items[1], "verdict"));         // no memory answer: can't tell
+        Assert.Empty(_opened);                                       // looking opens nothing
+
+        foreach (var nasty in new object?[] { "memory", "REFRESH", "ms-settings:display", "https://example.invalid", "file:///C:/Windows/System32/cmd.exe", "", null, 5, new[] { "refresh" } })
+            _bridge.Handle(JsonSerializer.Serialize(new { type = "ck.open", check = nasty }));
+        _bridge.Handle("{\"type\":\"ck.open\",\"check\":{\"toString\":\"refresh\"}}");
+        Thread.Sleep(300);
+        Assert.Empty(_opened);
+
+        _bridge.Handle(JsonSerializer.Serialize(new { type = "ck.open", check = "refresh" }));
+        _bridge.Handle(JsonSerializer.Serialize(new { type = "ck.open", check = "power" }));
+        for (var sw = Stopwatch.StartNew(); _opened.Count < 2 && sw.Elapsed < TimeSpan.FromSeconds(10);) Thread.Sleep(20);
+        Assert.Equal(["ms-settings:display-advanced", "ms-settings:powersleep"], _opened.Order());
     }
 
     // ---------- the numbers ----------

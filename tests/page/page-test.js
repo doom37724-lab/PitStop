@@ -130,6 +130,12 @@
     say({ type: "ov.drives", drives: [drive(n)] });
     check(`Drives, ${kind}`, n);
 
+    open("checkup"); say({ type: "ck.list", when: n, items: [{ id: n, title: n, verdict: n, found: n, why: n, what: n, details: [n, n], settings: n, screens: [n, "storage"] },
+      { id: "refresh", title: "Screen refresh rate", verdict: "look", found: `${n}: 60 Hz, but it can do 144 Hz.`, why: "x", what: "y", details: [n], settings: "Open display settings", screens: [] }] });
+    check(`Checkup, ${kind}`, n);
+    for (const d of all("#ckBody details")) d.open = true;
+    check(`Checkup details, ${kind}`, n);
+
     open("game"); say({ type: "gm.state", active: null, force: false, apps: [{ key: n, name: n, category: n, note: n, why: "big", cantReason: n, canClose: true, ticked: true }] });
     check(`Game mode, ${kind}`, n);
     id("gmStart").click(); check(`Game mode confirm, ${kind}`, n);
@@ -334,6 +340,36 @@
     same(document.activeElement.id, "seReport", "and the keyboard is back on the button");
     id("seReport").click(); say({ type: "error", text: "no", op: "rp.load" });
     ok(!id("seReport").disabled && id("report").hidden, "after an error the button works again");
+  });
+  // ---------- 7. checkup: looks only, plain words, opens settings by name ----------
+  await test("checkup", async () => {
+    const runs = () => sent.filter(m => m.type === "ck.run").length, before = runs();
+    open("checkup");
+    same(runs(), before + 1, "opening the screen starts the checkup");
+    ok(id("ckAgain").disabled && /Looking at your PC/.test(id("ckBody").textContent), "it says it's looking, and Check again waits");
+    id("ckAgain").click(); same(runs(), before + 1, "Check again doesn't start a second one while one runs");
+    open("overview"); open("checkup");
+    same(runs(), before + 1, "leaving and coming back while it runs doesn't start a second one");
+    ok(id("ckAgain").disabled && /Looking at your PC/.test(id("ckBody").textContent), "and it still says it's looking");
+    const item = (id, verdict, more = {}) => ({ id, title: id + " title", verdict, found: id + " found", why: id + " why", what: id + " what", details: [], settings: null, screens: [], ...more });
+    say({ type: "ck.list", when: "8:15 PM", items: [
+      item("restart", "good"), item("power", "look", { settings: "Open power settings" }), item("memory", "unknown"), item("space", "look", { screens: ["storage", "cleanup", "evil", "__proto__"] }),
+      item("weird", "alarm"),
+    ] });
+    same(all(".ck-card h2").map(e => e.textContent), ["power title", "space title", "memory title", "weird title", "restart title"], "worth a look comes first, then can't tell, then good");
+    same(all(".ck-card .chip").map(e => e.textContent), ["Worth a look", "Worth a look", "Can't tell", "Can't tell", "Good"], "every result is Good, Worth a look or Can't tell (anything else reads Can't tell)");
+    ok(!all("#ckBody .chip.hot").length && !/score|at risk|danger|%/i.test(id("ckBody").textContent), "no score, no red alarm, no scary words");
+    ok(/2 things worth a look/.test(id("ckBody").textContent) && /8:15 PM/.test(id("ckBody").textContent) && /changed nothing/.test(id("ckBody").textContent), "the top line counts what's worth a look and says nothing changed");
+    ok(!id("ckAgain").disabled, "Check again works once the answer is in");
+    same(all("#ckBody .ck-goto").map(b => b.textContent), ["Open Storage", "Open Cleanup"], "only PitStop's own screens get a button, unknown ones are dropped");
+    const open1 = all("#ckBody .ck-open"); same(open1.map(b => b.textContent), ["Open power settings"], "a settings button only where PitStop gave one");
+    open1[0].click(); same(last("ck.open"), { type: "ck.open", check: "power" }, "the button sends the name of the check, never an address");
+    all("#ckBody .ck-goto")[1].click(); ok(id("v-cleanup").classList.contains("on"), "Open Cleanup goes to Cleanup");
+    open("checkup"); same(runs(), before + 2, "coming back looks again");
+    say({ type: "error", text: "no", op: "ck.run" });
+    ok(!id("ckAgain").disabled && /couldn't run the checkup/.test(id("ckBody").textContent), "after an error the screen says so and Check again works");
+    say({ type: "ck.list", when: "x", items: "nonsense" });
+    ok(/couldn't run the checkup/.test(id("ckBody").textContent), "a broken answer doesn't break the page");
   });
   await test("menu by keyboard", async () => {
     const nav = document.querySelector('.nav[data-view="history"]'); nav.focus();

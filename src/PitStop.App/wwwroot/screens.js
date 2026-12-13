@@ -1,4 +1,4 @@
-// PitStop action screens: Game mode, Startup, Cleanup, History, Settings.
+// PitStop action screens: Checkup, Game mode, Startup, Cleanup, History, Settings.
 // The page never changes anything itself: it asks PitStop (C#), always after a confirm box that lists exactly what will happen.
 "use strict";
 
@@ -10,8 +10,8 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // ---------- navigation ----------
 const loaded = {};
-const LOADERS = { storage: () => sxStart(), game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => { lf.id = null; host("hi.load"); }, settings: () => host("se.load") };
-const RELOAD_EACH_TIME = new Set(["history", "game"]);
+const LOADERS = { checkup: () => ckRun(), storage: () => sxStart(), game: () => host("gm.load"), startup: () => host("st.load"), cleanup: () => openCleanup(), history: () => { lf.id = null; host("hi.load"); }, settings: () => host("se.load") };
+const RELOAD_EACH_TIME = new Set(["history", "game", "checkup"]);
 document.querySelectorAll(".nav[data-view]").forEach(a => {
   a.addEventListener("click", () => show(a.dataset.view));
   a.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(a.dataset.view); } });
@@ -548,10 +548,50 @@ function showReport(text) {
 }
 function reportCopied(ok) { $("rpSaid").textContent = ok ? "Copied. Paste it where you want it." : "That didn't work. Select the text and press Ctrl+C."; }
 
+// ================= CHECKUP (looks only; runs when the screen is opened or Check again is pressed) =================
+let ck = { items: null, when: "", running: false };
+const CK_LABEL = { good: "Good", look: "Worth a look", unknown: "Can't tell" };
+const CK_CHIP = { good: "good", look: "choice", unknown: "keep" };
+const CK_ORDER = { look: 0, unknown: 1, good: 2 };
+const CK_SCREENS = { storage: "Open Storage", cleanup: "Open Cleanup" };
+$("ckAgain").onclick = () => ckRun();
+function ckRun() {
+  if (ck.running) return;
+  ck.running = true; $("ckAgain").disabled = true;
+  busy($("ckBody"), "Looking at your PC…");
+  host("ck.run");
+}
+function renderCheckup() {
+  const body = $("ckBody");
+  ck.running = false; $("ckAgain").disabled = false;
+  const items = (ck.items || []).map(i => ({ ...i, verdict: CK_LABEL[i.verdict] ? i.verdict : "unknown" }))
+    .sort((a, b) => CK_ORDER[a.verdict] - CK_ORDER[b.verdict]);
+  if (!items.length) { body.innerHTML = `<div class="card"><p class="empty">PitStop couldn't run the checkup. Press Check again to try once more.</p></div>`; return; }
+  const look = items.filter(i => i.verdict === "look").length;
+  let html = `<p class="muted small ck-sum">${look ? `${plural(look, "thing")} worth a look.` : "Nothing needs a look."} Checked at ${h(ck.when)}. PitStop changed nothing.</p>`;
+  for (const i of items) {
+    const details = Array.isArray(i.details) ? i.details : [];
+    const screens = (Array.isArray(i.screens) ? i.screens : []).filter(v => Object.hasOwn(CK_SCREENS, v));
+    html += `<div class="card ck-card ck-${i.verdict}"><div class="card-h"><h2>${h(i.title)}</h2><span class="chip ${CK_CHIP[i.verdict]}">${CK_LABEL[i.verdict]}</span></div>
+      <p>${h(i.found)}</p>
+      <p class="muted small">${h(i.why)}</p>
+      <p class="ck-what"><b>What you can do:</b> ${h(i.what)}</p>
+      ${details.length ? `<details class="ck-more"><summary>Details</summary>${listHtml(details.map(String), 40)}</details>` : ""}
+      ${typeof i.settings === "string" || screens.length ? `<div class="ck-actions">${typeof i.settings === "string" ? `<button class="btn ghost ck-open" data-check="${attr(i.id)}">${h(i.settings)}</button>` : ""}${screens.map(v =>
+        `<button class="btn ghost ck-goto" data-view="${v}">${CK_SCREENS[v]}</button>`).join("")}</div>` : ""}
+    </div>`;
+  }
+  body.innerHTML = html;
+  // PitStop opens the page from its own fixed list: the page only says which check
+  body.querySelectorAll(".ck-open").forEach(b => b.onclick = () => host("ck.open", { check: b.dataset.check }));
+  body.querySelectorAll(".ck-goto").forEach(b => b.onclick = () => show(b.dataset.view));
+}
+
 // ================= messages from PitStop =================
 window.PitStopScreens = {
   on(m) {
     switch (m.type) {
+      case "ck.list": ck.items = Array.isArray(m.items) ? m.items : []; ck.when = m.when || ""; renderCheckup(); break;
       case "gm.state": gm.apps = m.apps; gm.active = m.active; gm.force = m.force; renderGame(); break;
       case "gm.done": gm.outcomes = m.outcomes; gm.active = m.active; gm.apps = []; renderGame(); if (!m.active) host("gm.load"); break;
       case "gm.stopped": toast(m.note, !m.ok); gm.outcomes = null; gm.active = null; host("gm.load"); break;
@@ -615,6 +655,7 @@ window.PitStopScreens = {
         toast(m.text, true);
         // stop the spinner of the request that failed, so the screen doesn't stay stuck
         switch (m.op) {
+          case "ck.run": ck.items = []; renderCheckup(); break;
           case "cl.scan": cl.scanning = false; renderCleanupAll(); break;
           case "cl.recycle": renderCleanupAll(); break;
           case "sy.clean": cl.sysBusy = false; renderCleanupAll(); break;

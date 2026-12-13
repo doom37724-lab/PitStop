@@ -25,6 +25,23 @@
     await sleep(1500);
     await shot("01-overview");
 
+    // ---- Checkup: looks only. It changes nothing, and the settings buttons are never pressed here ----
+    await go("checkup");
+    await until(() => ck.items && !ck.running, 60000, "checkup results");
+    await sleep(300);
+    await shot("01b-checkup");
+    log("checkup: " + ck.items.map(i => `${i.id}=${i.verdict}: ${i.found}`).join(" | "));
+    const ids = ["refresh", "memory", "games", "space", "health", "power", "restart"];
+    if (ck.items.map(i => i.id).sort().join() !== [...ids].sort().join()) throw new Error("checkup did not answer all 7 checks: " + ck.items.map(i => i.id).join(", "));
+    const odd = ck.items.filter(i => !["good", "look", "unknown"].includes(i.verdict));
+    if (odd.length) throw new Error("checkup gave a result that isn't Good, Worth a look or Can't tell: " + odd.map(i => i.id).join(", "));
+    const slow = ck.items.filter(i => /too long|didn't ask again/.test(i.found));
+    if (slow.length) throw new Error("Windows didn't answer in time for: " + slow.map(i => i.id).join(", "));
+    const firstRun = ck.items;
+    el("ckAgain").click();
+    await until(() => ck.items !== firstRun && !ck.running, 60000, "checkup again");
+    log("checkup again: " + ck.items.map(i => `${i.id}=${i.verdict}`).join(", "));
+
     // ---- Game mode: close only the dummy app, then Back to normal ----
     await go("game");
     await until(() => el("gmStart") || el("gmStop"), 30000, "game mode list");

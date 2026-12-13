@@ -22,6 +22,7 @@ Most "PC booster" apps hide what they change, show scary made-up numbers, and ca
 | | |
 |---|---|
 | **What's slow** | Live CPU, memory, disk and graphics card gauges, plus the top programs in plain words ("Chrome is using 3.1 GB of memory"). |
+| **Checkup** | Seven plain checks: a screen below its best refresh rate, memory below its rated speed, games on a slow hard disk, a nearly full drive, a drive that warns it may fail, power saving left on, and a long time without a restart. Each is Good, Worth a look or Can't tell, with what you can do. It only looks; there's no score and no alarm. |
 | **Game mode** | Suggests heavy background apps (browsers, launchers, cloud sync, RGB tools), you tick which to close, it remembers your picks. **Back to normal** reopens them. |
 | **Startup** | Apps that start with Windows, what each one is and whether it's needed. Switching one off works exactly like Task Manager. |
 | **Cleanup** | One page that says how much you could free up. **Your files:** old temp files, old downloads, leftover installers, big old files and duplicates on every drive, all to the Recycle Bin. Program, game, mod and code-project folders are always left alone. **Windows leftovers:** an old Windows copy (Windows.old), old update files, crash dumps and more, removed by Windows' own cleaner, clearly marked "can't be undone", and never ticked for you. **Apps:** apps that look installed twice, plus every installed app by size, with one-click **Uninstall**. |

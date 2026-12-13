@@ -45,6 +45,8 @@ sealed class Bridge
     readonly SemaphoreSlim _changeGate = new(1, 1);
     /// <summary>Uninstalls and Windows' cleaner can take minutes; they get their own "one at a time" so other changes aren't stuck behind them.</summary>
     readonly SemaphoreSlim _removeGate = new(1, 1), _systemGate = new(1, 1);
+    /// <summary>The checkup changes nothing, but two at once would only ask Windows the same things twice.</summary>
+    readonly SemaphoreSlim _checkGate = new(1, 1);
 
     // these can be swapped so the tests never look through the real drives or touch the real clipboard
     internal Func<AppSettings, CleanupFolders> FoldersToScan { get; init; } =
@@ -54,6 +56,12 @@ sealed class Bridge
     // and these so the tests never show a real admin prompt
     internal Func<ProcessStartInfo, Process?> StartAdmin { get; init; } = Process.Start;
     internal Func<bool> ShellChanged { get; init; } = UninstallCommand.ShellChanged;
+
+    // and these so the tests use made-up PCs and never open a real settings page
+    internal ICheckupReader CheckupReader { get; init; } = new PitStop.Core.Native.CheckupReader();
+    internal TimeSpan CheckupTimeLimit { get; init; } = Checkup.TimeLimit;
+    Func<IEnumerable<InstalledApp>?> CheckupApps => _apps.ListFromRegistryOnly;
+    internal Action<string> OpenUri { get; init; } = uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
 
     /// <summary>history and apps are only given by the tests (made-up ones); PitStop itself uses the real ones.</summary>
     public Bridge(Func<AppSettings> getSettings, Func<Func<AppSettings, AppSettings>, AppSettings> updateSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi,
@@ -141,6 +149,13 @@ sealed class Bridge
 
     static List<string> Strings(JsonElement m, string name) =>
         m.TryGetProperty(name, out var a) && a.ValueKind == JsonValueKind.Array ? a.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s != "").ToList() : [];
+
+    static object CheckView(CheckResult r) => new
+    {
+        id = r.Id, title = r.Title,
+        verdict = r.Verdict switch { Verdict.Good => "good", Verdict.WorthALook => "look", _ => "unknown" },
+        found = r.Found, why = r.Why, what = r.WhatToDo, details = r.Details, settings = r.Settings, screens = r.Screens,
+    };
 
     void Dispatch(string? type, JsonElement m)
     {
@@ -375,6 +390,35 @@ sealed class Bridge
                 if (path is null) break;
                 if (File.Exists(path)) Process.Start("explorer.exe", $"/select,\"{path}\"")?.Dispose();
                 else if (Directory.Exists(path)) Process.Start("explorer.exe", $"\"{path}\"")?.Dispose();
+                break;
+            }
+
+            // ---------- PC checkup (looks only; starts when the owner opens the screen or presses Check again) ----------
+            case "ck.run":
+            {
+                if (!_checkGate.Wait(0)) break;   // already running: its answer is on the way
+                try
+                {
+                    // the reading runs at lower priority on threads of its own (see Checkup.Run); the app list is read from Windows' list only, so no drive is touched
+                    var results = Checkup.Run(CheckupReader, CheckupApps, CheckupTimeLimit, ErrorLog.Shared.Add);
+                    Send("ck.list", new { items = results.Select(CheckView), when = DateTime.Now.ToString("t") });
+                }
+                finally { _checkGate.Release(); }
+                break;
+            }
+            case "ck.open":
+            {
+                // the page sends the name of a check, never an address: only Checkup's own fixed list can be opened
+                var check = m.TryGetProperty("check", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+                if (Checkup.SettingsPageFor(check) is { } uri)
+                {
+                    try { OpenUri(uri); }
+                    catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+                    {
+                        ErrorLog.Shared.Add("opening Windows settings", ex);
+                        Send("error", new { text = "Windows couldn't open that settings page. You can find it in the Settings app.", op = "ck.open" });
+                    }
+                }
                 break;
             }
 

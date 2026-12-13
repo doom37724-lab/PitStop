@@ -18,6 +18,7 @@
     </div>
     <nav>
       <a class="nav on" role="button" tabindex="0" data-view="overview"><svg viewBox="0 0 24 24"><path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/></svg>Overview</a>
+      <a class="nav" role="button" tabindex="0" data-view="checkup"><svg viewBox="0 0 24 24"><path d="M9 4h6v3H9z"/><path d="M9 5.5H6v15h12v-15h-3"/><path d="M9 13.5l2 2 4-4"/></svg>Checkup</a>
       <a class="nav" role="button" tabindex="0" data-view="game"><svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>Game mode</a>
       <a class="nav" role="button" tabindex="0" data-view="startup"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg>Startup</a>
       <a class="nav" role="button" tabindex="0" data-view="cleanup"><svg viewBox="0 0 24 24"><path d="M14 4l-4 9"/><path d="M6 13h9l2 7H4z"/></svg>Cleanup</a>
@@ -74,6 +75,12 @@
       <div class="card-h"><h2>Drive space</h2><div><button class="btn ghost small" id="ovStorage">See what's using it</button> <button class="btn small" id="ovFree">Free up space</button></div></div>
       <div class="drives" id="ovDrives"></div>
     </section>
+   </div>
+
+   <div class="view" id="v-checkup">
+    <header><div><h1>Checkup</h1><p class="sub">A few settings worth knowing about. Looking changes nothing, and what to do about each one is your choice.</p></div>
+      <button class="btn ghost" id="ckAgain">Check again</button></header>
+    <div id="ckBody"><div class="loading"><span class="spin"></span>Looking at your PC…</div></div>
    </div>
 
    <div class="view" id="v-game">

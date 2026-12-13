@@ -314,3 +314,17 @@ details.keepers summary { cursor: pointer; font-size: 13px; }
 .pathline.withbtn span { overflow: hidden; text-overflow: ellipsis; }
 .pathline.withbtn button { flex: none; }
 .linkish { white-space: nowrap; flex: none; }
+
+/* ---------- Checkup (PitStop 0.5): plain results, no score, no alarm colours ---------- */
+.ck-sum { margin: 0 0 12px; }
+.ck-card { margin-bottom: 12px; }
+.ck-card p { margin: 6px 0 0; line-height: 1.45; overflow-wrap: anywhere; }
+.ck-card .card-h { gap: 12px; }
+.ck-card .card-h h2 { overflow-wrap: anywhere; min-width: 0; }
+.ck-what b { color: var(--text); }
+.ck-more { margin-top: 8px; }
+.ck-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.ck-more ul { margin: 6px 0 0 18px; padding: 0; overflow-wrap: anywhere; }
+.ck-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ck-actions .btn { white-space: normal; overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+.ck-sum { overflow-wrap: anywhere; }
