@@ -25,7 +25,7 @@ New-Item -ItemType Directory $work | Out-Null
 try {
   [IO.File]::WriteAllText("$work\a b.exe", "abc")
   $sum = Write-Checksum "$work\a b.exe"
-  Check "checksum file: hash, two spaces, file name" ([IO.File]::ReadAllText($sum) -ceq "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a b.exe`r`n")
+  Check "checksum file: hash, two spaces, file name" ([IO.File]::ReadAllText($sum) -ceq "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a b.exe`n")
   Check "checksum file sits next to the installer" ($sum -eq "$((Get-Item "$work\a b.exe").FullName).sha256.txt")
 } finally { Remove-Item $work -Recurse -Force }
 

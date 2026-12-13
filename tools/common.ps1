@@ -35,7 +35,7 @@ function Write-Checksum($file) {
   $item = Get-Item $file
   $path = $item.FullName + ".sha256.txt"
   $hash = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-  [IO.File]::WriteAllText($path, "$hash  $($item.Name)`r`n", (New-Object Text.ASCIIEncoding))
+  [IO.File]::WriteAllText($path, "$hash  $($item.Name)`n", (New-Object Text.ASCIIEncoding))
   $path
 }
 
