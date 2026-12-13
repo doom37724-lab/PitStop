@@ -357,8 +357,10 @@ public class UninstallSafetyTests : IDisposable
         Assert.False(mine.Ok); Assert.Equal(1, tries); Assert.Contains("admin", mine.Note);
 
         var seen = new List<(bool shell, string verb)>();
-        var all = Apps(new(HistoryFile), psi => { seen.Add((psi.UseShellExecute, psi.Verb)); if (seen.Count == 1) throw new Win32Exception(740); return null; }, perUser: false).Remove(Id(perUser: false));
+        var h = new History(HistoryFile);
+        var all = Apps(h, psi => { seen.Add((psi.UseShellExecute, psi.Verb)); if (seen.Count == 1) throw new Win32Exception(740); return null; }, perUser: false).Remove(Id(perUser: false));
         Assert.True(all.Ok); Assert.Equal([(false, ""), (true, "")], seen); Assert.Contains("didn't run it as admin", all.Note);
+        Assert.True(Until(() => h.Get(all.Change.Id)!.Label == "Not finished"));       // the watch has ended, so it can't write after the test tidied up
     }
 
     [Fact]
