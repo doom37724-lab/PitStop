@@ -564,6 +564,37 @@
     ok(id("seForgetSizes").disabled && /Nothing saved/.test(id("seForgetSizes").textContent), "the button says nothing is saved after deleting");
     say({ ...settings("x") }); ok(id("seForgetSizes").disabled, "an older answer shows nothing saved");
   });
+  await test("new version note", async () => {
+    open("settings"); say(settings("x"));
+    const row = () => id("seVersion")?.closest(".setrow");
+    ok(id("seVersion") && !id("seVersion").checked, "the new version note is off when the answer doesn't say");
+    const t = squash(row().textContent);
+    ok(t.includes("PitStop asks GitHub for the newest version number. GitHub sees your internet address, like any website does. Nothing about your PC is sent."), "the switch says plainly what happens", t);
+    ok(/never downloads or installs anything/.test(t), "and that nothing is downloaded or installed");
+    ok(!/never sends anything online/.test(id("seBody").textContent), "About no longer says nothing is ever sent");
+    ok(!id("seReleases"), "no releases button while it's off");
+    say({ ...settings("x"), version: "0.6.0", versionCheckOn: false, newestVersion: "0.7.0" });
+    ok(!id("seReleases"), "a newer version isn't shown while the switch is off");
+    flip(id("seVersion"), true); await new Promise(r => setTimeout(r, 450));
+    same(last("se.save")?.versionCheckOn, true, "switching it on is saved");
+    say({ ...settings("x"), version: "0.6.0" }); say({ ...settings("x"), version: "0.6.0", versionCheckOn: true, newestVersion: "0.10.0" });
+    ok(id("seVersion").checked, "the switch shows it's on");
+    ok(id("seReleases") && /PitStop 0\.10\.0 is out/.test(id("seBody").textContent) && /You have 0\.6\.0/.test(id("seBody").textContent), "the newer version and this one are shown");
+    const before = sent.length;
+    id("seReleases").click(); await tickNow();
+    same(sent.slice(before).map(m => m.type), ["ver.open"], "the button only asks PitStop to open its own page");
+    same(Object.keys(last("ver.open")).sort(), ["type"], "the page sends no address");
+    for (const bad of ["<img src=x onerror=alert(1)>", "0.7.0<b>", "https://example.invalid/0.7.0", "0.7", 7, null, { toString: "0.7.0" }]) {
+      say({ ...settings("x"), version: "0.6.0", versionCheckOn: true, newestVersion: bad });
+      ok(!id("seReleases") && !document.querySelector("#seBody img, #seBody b b"), `an odd version from PitStop is never shown: ${JSON.stringify(bad)}`);
+    }
+    say({ ...settings("x"), version: "<i>x</i>", versionCheckOn: true, newestVersion: "0.7.0" });
+    ok(!document.querySelector("#seBody i") && /You have an older version/.test(id("seBody").textContent), "an odd own version is never shown either");
+    say({ type: "goto", view: "settings" });
+    ok(id("v-settings").classList.contains("on") && last("se.load") !== undefined, "a click on the note opens Settings and reads it again");
+    flip(id("seVersion"), false); await new Promise(r => setTimeout(r, 450));
+    same(last("se.save")?.versionCheckOn, false, "switching it off is saved");
+  });
   await test("menu by keyboard", async () => {
     const nav = document.querySelector('.nav[data-view="history"]'); nav.focus();
     nav.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

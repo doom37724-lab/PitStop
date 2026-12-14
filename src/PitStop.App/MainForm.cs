@@ -40,6 +40,9 @@ public sealed class MainForm : Form
     readonly ClockNotes _clock = new(); // every note by the clock waits its turn here, so none pushes another away
     DateTime _nextStartupLook = DateTime.UtcNow + StartupFirstLook;
     int _startupLooking;
+    readonly VersionCheck _versions = new();
+    int _versionAsking;
+    DateTime _nextVersionTry;   // only when full-screen held it back; the daily rule itself is kept in the settings
     static readonly TimeSpan StartupFirstLook = TimeSpan.FromMinutes(2), StartupLookEvery = TimeSpan.FromMinutes(30), StartupBusyRetry = TimeSpan.FromMinutes(5);
 
     public MainForm(bool startHidden)
@@ -334,7 +337,7 @@ public sealed class MainForm : Form
                     // UTC: a clock change (daylight saving, time sync) must not stretch or shorten the 3 minutes
                     if (primed)
                     {
-                        var warnings = _hogs.Feed(snap, DateTime.UtcNow); MaybeWeeklyCheck(snap); FollowGames(snap); MaybeLookAtStartup();
+                        var warnings = _hogs.Feed(snap, DateTime.UtcNow); MaybeWeeklyCheck(snap); FollowGames(snap); MaybeLookAtStartup(); MaybeCheckVersion();
                         if (warnings.Count > 0) Warn(warnings);
                         ShowNextNote();
                     }
@@ -408,6 +411,13 @@ public sealed class MainForm : Form
     /// <summary>A "new at startup" note is written again just before it shows: entries already seen on the Startup screen, or gone again, are left out.</summary>
     ClockNote? StillWanted(ClockNote n)
     {
+        if (n.Kind == ClockNote.Version)
+        {
+            // once per version: marked as told just before it shows
+            if (VersionCheck.StillWanted(n, _settings, _bridge.MyVersion) is not AppVersionNumber v) return null;
+            UpdateSettings(s => s with { VersionToldFor = v.ToString() });
+            return n;
+        }
         if (n.Kind != ClockNote.Startup) return n;
         if (!_settings.NewStartupNoteOn) return null;
         var untold = _bridge.StartupWatch.Untold();
@@ -445,6 +455,36 @@ public sealed class MainForm : Form
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("the new-at-startup look", ex); }
             finally { _startupLooking = 0; }
+        });
+    }
+
+    // ---------- new version note (off until the owner switches it on) ----------
+
+    /// <summary>
+    /// Once a day at most, 5 minutes or more after PitStop starts, never while a game or anything full-screen is in front:
+    /// asks GitHub for the newest version number. Offline or any odd answer: nothing is shown, and it asks again the next day.
+    /// It never downloads or installs anything.
+    /// </summary>
+    void MaybeCheckVersion()
+    {
+        var s = _settings;
+        var now = DateTime.UtcNow;
+        if (!s.VersionCheckOn || DateTime.Now - _startedAt < VersionCheck.FirstWait || now < _nextVersionTry) return;
+        if (!VersionCheck.Due(s.LastVersionCheck, now) || _games.GameInFront != default) return;
+        if (Interlocked.Exchange(ref _versionAsking, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (FullScreenBusy()) { _nextVersionTry = DateTime.UtcNow + StartupBusyRetry; return; }
+                var me = _bridge.MyVersion;
+                var answer = await _versions.AskAsync(me, _stop.Token);
+                if (_stop.IsCancellationRequested) return;
+                var after = UpdateSettings(x => x.VersionCheckOn ? VersionCheck.After(x, answer, DateTime.UtcNow) : x);
+                if (after.VersionCheckOn && VersionCheck.NoteFor(answer, me, after.VersionToldFor) is { } note) _clock.Add(note);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("the new version check", ex); }   // never a note about it
+            finally { _versionAsking = 0; }
         });
     }
 

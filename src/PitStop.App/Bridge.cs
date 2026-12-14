@@ -465,6 +465,16 @@ sealed class Bridge
                 break;
             }
 
+            case "ver.open":
+                // the page sends nothing else: only the fixed releases page can be opened, never an address from GitHub's answer
+                try { OpenUri(VersionCheck.ReleasesPage); }
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+                {
+                    ErrorLog.Shared.Add("opening the releases page", ex);
+                    Send("error", new { text = "Windows couldn't open your web browser. The releases page is on PitStop's GitHub page.", op = "ver.open" });
+                }
+                break;
+
             // ---------- after-game reports (made by the clock; the page only lists and deletes them) ----------
             case "gr.list":
                 Send("gr.list", GameReportsView());
@@ -577,7 +587,10 @@ sealed class Bridge
                     WeeklyCheckOn = Bool(m, "weeklyCheckOn", s.WeeklyCheckOn),
                     AfterGameReportOn = Bool(m, "afterGameOn", s.AfterGameReportOn),
                     NewStartupNoteOn = Bool(m, "newStartupOn", s.NewStartupNoteOn),
+                    VersionCheckOn = Bool(m, "versionCheckOn", s.VersionCheckOn),
                 });
+                // switched off: forget the newer version it found, so Settings doesn't show an old answer later
+                if (was.VersionCheckOn && !now.VersionCheckOn) now = _updateSettings(s => s with { NewestVersion = null });
                 // turned on again: start over quietly, so what was added while it was off doesn't arrive as one big note
                 if (!was.NewStartupNoteOn && now.NewStartupNoteOn) StartupWatch.Forget();
                 // only touch Windows' startup list when the switch really changed (a slider move must not rewrite it)
@@ -622,13 +635,22 @@ sealed class Bridge
             s.WarningsOn, s.CpuLimit, s.MemoryLimit, s.Minutes, s.DownloadsAgeDays, s.WeeklyCheckOn,
             afterGameOn = s.AfterGameReportOn,
             newStartupOn = s.NewStartupNoteOn,
+            versionCheckOn = s.VersionCheckOn,
+            newestVersion = NewerThanMe(s),
             storageSaved = StorageGrowth.HasSaved,
             lastWeeklyCheck = s.LastWeeklyCheck?.ToString("ddd d MMM"),
             startWithWindows = StartsWithWindows(),
             dataFolder = AppSettings.Folder,
-            version = typeof(Bridge).Assembly.GetName().Version?.ToString(3),
+            version = MyVersion.ToString(),
         };
     }
+
+    /// <summary>PitStop's own version (0.6.0).</summary>
+    internal AppVersionNumber MyVersion { get; init; } = AppVersionNumber.From(typeof(Bridge).Assembly.GetName().Version);
+
+    /// <summary>The newer version GitHub named, only while the switch is on and it really is newer than this PitStop.</summary>
+    string? NewerThanMe(AppSettings s) =>
+        s.VersionCheckOn && AppVersionNumber.TryParse(s.NewestVersion, out var v) && v > MyVersion ? v.ToString() : null;
 
     // ---------- new at startup ----------
 

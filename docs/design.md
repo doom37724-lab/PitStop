@@ -321,3 +321,34 @@ button to delete it.
 
 **Cost.** None while waiting by the clock. After a drive scan: one small file write (well under 1 MB).
 
+
+# Job 7: "New version available" note (builder's calls, for the owner to check)
+
+**Off until the owner switches it on** in Settings ("New version note"). The switch says: "PitStop asks GitHub for the newest
+version number. GitHub sees your internet address, like any website does. Nothing about your PC is sent." Settings files from
+0.6.0 load with it off.
+
+**What is asked.** One https question to GitHub's public address for the latest release of PitStop
+(`api.github.com/repos/doom37724-lab/PitStop/releases/latest`). It sends only the question, a plain "PitStop" as the program name
+(GitHub requires one) and that it wants GitHub's JSON. No name, PC details, PitStop id, version or cookies. Redirects aren't
+followed (they count as a strange answer).
+
+**When.** At most once a day, and not in the first 5 minutes after PitStop starts. Never while a game or anything full-screen is in
+front (then it tries again 5 minutes later). Every answer counts as that day's question, so offline, blocked, too many questions
+(403 or 429), a time-out or a strange answer all mean: say nothing, try again the next day. It never shows an error note.
+
+**What is used from the answer.** Only `tag_name`, and only if it's a plain version number (three numbers with dots, like 0.7.0 or
+v0.7.0, at most 6 digits each, nothing else). A draft or pre-release is ignored. Everything else in the answer is ignored and never
+shown. The answer is read no further than 256 KB; a bigger one counts as strange. The time limit is 10 seconds in all.
+
+**Comparing.** As numbers, so 0.10.0 is newer than 0.9.0. Only a version newer than the PitStop that is running gets a note. The
+same or an older one is never offered as an "update".
+
+**The note.** "PitStop 0.7.0 is out": once per version (the version told is kept in the settings), never during a game or anything
+full-screen, and it waits its turn behind the other notes like all of them. A click opens Settings, which shows the newer version
+and a button "Open the releases page". That button opens one fixed address, `github.com/doom37724-lab/PitStop/releases`, never an
+address from GitHub's answer. **PitStop never downloads or installs anything.** Switching the note off forgets the newer version it
+found.
+
+**Cost.** By the clock: a time check every few seconds (nothing else) and one small https question a day, which takes well under a
+second of processor time and a few hundred KB of memory while it runs, then is let go.

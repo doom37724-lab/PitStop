@@ -598,6 +598,9 @@ function settingsSaved(s) {
   if (!sw) { renderSettings(s); return; }
   if (document.activeElement !== sw) sw.checked = !!s.startWithWindows;
 }
+// Only a strictly checked version number (like 0.7.0) is ever shown; anything else means "no newer version".
+const verOk = v => typeof v === "string" && /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(v);
+const verNewer = s => s.versionCheckOn === true && verOk(s.newestVersion) ? s.newestVersion : null;
 function renderSettings(s) {
   $("seBody").innerHTML = `<div class="card">
     <div class="setrow"><div><b>Warn me when an app hogs the PC</b><div class="meta">PitStop sits by the clock and pops up a note if one app uses too much for too long.</div></div><input type="checkbox" class="switch" id="seWarn" ${s.warningsOn ? "checked" : ""}></div>
@@ -609,10 +612,12 @@ function renderSettings(s) {
     <div class="setrow"><div><b>Weekly cleanup check</b><div class="meta">Once a week, when your PC is idle and no game is full-screen, PitStop looks for files to clean and tells you if 2 GB or more could be freed. It never removes anything by itself.${s.lastWeeklyCheck ? ` Last check: ${h(s.lastWeeklyCheck)}.` : ""}</div></div><input type="checkbox" class="switch" id="seWeekly" ${s.weeklyCheckOn ? "checked" : ""}></div>
     <div class="setrow"><div><b>After-game report</b><div class="meta">When a game you played for 10 minutes or more closes, PitStop notes by the clock what probably held it back, like the processor or the graphics card. Never while you play, and never more than once per game. Reports stay on this PC.</div></div><input type="checkbox" class="switch" id="seGame" ${s.afterGameOn !== false ? "checked" : ""}></div>
     <div class="setrow"><div><b>New at startup note</b><div class="meta">When a program adds itself to the apps that start with Windows, PitStop tells you once by the clock. It never switches anything off by itself. The list it compares with stays on this PC.</div></div><input type="checkbox" class="switch" id="seNewStartup" ${s.newStartupOn !== false ? "checked" : ""}></div>
+    <div class="setrow"><div><b>New version note</b><div class="meta">PitStop asks GitHub for the newest version number. GitHub sees your internet address, like any website does. Nothing about your PC is sent. It asks once a day at most, and only tells you about a newer version once. It never downloads or installs anything.</div></div><input type="checkbox" class="switch" id="seVersion" ${s.versionCheckOn === true ? "checked" : ""}></div>
     <div class="setrow"><div><b>Start PitStop with Windows</b><div class="meta">Starts quietly by the clock (about 25 MB of memory) so warnings work from the moment you sign in.</div></div><input type="checkbox" class="switch" id="seStart" ${s.startWithWindows ? "checked" : ""}></div>
   </div>
   <div class="card">
-    <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop never sends anything online and never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline;white-space:normal">${h(s.dataFolder)}</span>.</div></div><div></div></div>
+    <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop sends nothing online, except the question for the newest version number when you switch on the new version note. It never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline;white-space:normal">${h(s.dataFolder)}</span>.</div></div><div></div></div>
+    ${verNewer(s) ? `<div class="setrow se-newver"><div><b>PitStop ${h(verNewer(s))} is out</b><div class="meta">You have ${h(verOk(s.version) ? s.version : "an older version")}. The releases page on GitHub has the new installer and what changed. PitStop never downloads or installs anything by itself.</div></div><button class="btn" id="seReleases">Open the releases page</button></div>` : ""}
     <div class="setrow"><div><b>Saved folder sizes</b><div class="meta">For "What grew?" in Storage, PitStop keeps the sizes of the biggest folders from your last scan of each drive. They hold folder names, stay on this PC, and are never put in a test report.</div></div><button class="btn ghost" id="seForgetSizes" ${s.storageSaved === true ? "" : "disabled"}>${s.storageSaved === true ? "Delete them" : "Nothing saved"}</button></div>
     <div class="setrow"><div><b>Test report</b><div class="meta">If something isn't right, this makes a short text about it, with your name and personal folders taken out. You see it first, and nothing is sent.</div></div><button class="btn ghost" id="seReport">Copy test report</button></div>
   </div>`;
@@ -620,7 +625,7 @@ function renderSettings(s) {
   out();
   const save = (now = false) => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked, afterGameOn: $("seGame").checked, newStartupOn: $("seNewStartup").checked })), now ? 0 : 400);
+    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked, afterGameOn: $("seGame").checked, newStartupOn: $("seNewStartup").checked, versionCheckOn: $("seVersion").checked })), now ? 0 : 400);
   };
   ["seCpu", "seMem", "seMin"].forEach(id => $(id).oninput = () => { out(); save(); });
   $("seWarn").onchange = () => save(true);
@@ -628,6 +633,8 @@ function renderSettings(s) {
   $("seWeekly").onchange = () => save(true);
   $("seGame").onchange = () => save(true);
   $("seNewStartup").onchange = () => save(true);
+  $("seVersion").onchange = () => save(true);
+  if ($("seReleases")) $("seReleases").onclick = () => host("ver.open");   // PitStop opens its own fixed address; the page sends none
   $("seReport").onclick = () => { reportWait(true); host("rp.load"); };
   $("seForgetSizes").onclick = forgetSizes;
 }
@@ -741,6 +748,7 @@ window.PitStopScreens = {
       case "goto":
         if (m.view === "game" && typeof m.report === "string") gm.open = m.report;
         if (m.view === "startup") loaded.startup = false;   // the note is about new entries: read the list again
+        if (m.view === "settings") loaded.settings = false; // the new version note: show the version it's about
         show(m.view); break;
       case "gr.list": {
         gm.reports = Array.isArray(m.reports) ? m.reports : []; gm.reportsOn = m.on !== false;

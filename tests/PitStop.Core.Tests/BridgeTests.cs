@@ -190,6 +190,43 @@ public class BridgeTests : IDisposable
         Assert.Empty(_bridge.LookAtStartup()!);                                   // it was never called gone, so it isn't new now
     }
 
+    // ---------- new version note (no internet: only the settings and the fixed address) ----------
+
+    [Fact]
+    public void The_new_version_note_is_off_until_switched_on_and_opens_only_the_fixed_releases_page()
+    {
+        var st = Ask(new { type = "se.load" }, "se.state");
+        Assert.False(st.GetProperty("versionCheckOn").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, st.GetProperty("newestVersion").ValueKind);
+
+        // a newer version GitHub named, while the switch is off: not shown
+        _settings = _settings with { NewestVersion = "99.0.0" };
+        Assert.Equal(JsonValueKind.Null, Ask(new { type = "se.load" }, "se.state").GetProperty("newestVersion").ValueKind);
+
+        var on = Ask(new { type = "se.save", versionCheckOn = true }, "se.state");
+        Assert.True(_settings.VersionCheckOn);
+        Assert.Equal("99.0.0", on.GetProperty("newestVersion").GetString());
+        Assert.Matches(@"^\d+\.\d+\.\d+$", on.GetProperty("version").GetString()!);
+
+        // the same or an older version is never shown as new
+        _settings = _settings with { NewestVersion = on.GetProperty("version").GetString() };
+        Assert.Equal(JsonValueKind.Null, Ask(new { type = "se.load" }, "se.state").GetProperty("newestVersion").ValueKind);
+
+        // the page can't choose the address
+        _bridge.Handle(JsonSerializer.Serialize(new { type = "ver.open", url = "https://example.invalid/x.exe", uri = "file:///C:/Windows" }));
+        _bridge.Handle("{\"type\":\"ver.open\"}");
+        lock (_opened) Assert.Equal([VersionCheck.ReleasesPage, VersionCheck.ReleasesPage], _opened);
+
+        // switched off: forgets what it found
+        _settings = _settings with { NewestVersion = "99.0.0" };
+        Ask(new { type = "se.save", versionCheckOn = false }, "se.state");
+        Assert.False(_settings.VersionCheckOn);
+        Assert.Null(_settings.NewestVersion);
+        // another setting saved doesn't switch it on or off
+        Ask(new { type = "se.save", warningsOn = false }, "se.state");
+        Assert.False(_settings.VersionCheckOn);
+    }
+
     // ---------- What grew? (made-up summary; no drive is scanned) ----------
 
     [Fact]

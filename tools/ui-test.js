@@ -200,6 +200,10 @@
     await go("settings");
     await until(() => el("seWarn") && el("seGame"), 10000, "settings");
     await shot("15-settings");
+    // the new version note starts off, and is never switched on here: this test must not ask the internet anything
+    if (!el("seVersion") || el("seVersion").checked) throw new Error("the new version note should be there and off");
+    if (!/Nothing about your PC is sent/.test(el("seVersion").closest(".setrow").textContent)) throw new Error("the new version switch should say what it sends");
+    if (el("seReleases")) throw new Error("no releases button while the note is off");
     // the report is only looked at: pressing Copy would replace what's on the owner's clipboard
     el("seReport").click();
     await until(() => !el("report").hidden && el("rpText").value.length > 40, 20000, "test report");

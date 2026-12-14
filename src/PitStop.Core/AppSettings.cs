@@ -24,6 +24,14 @@ public sealed record AppSettings
     public bool AfterGameReportOn { get; init; } = true;
     /// <summary>When a program adds itself to startup, say so once by the clock. Never switches anything off. Known list kept only on this PC.</summary>
     public bool NewStartupNoteOn { get; init; } = true;
+    /// <summary>Off until the owner switches it on: once a day, ask GitHub for the newest version number (see VersionCheck).</summary>
+    public bool VersionCheckOn { get; init; }
+    /// <summary>When GitHub was last asked (UTC), whatever the answer was.</summary>
+    public DateTime? LastVersionCheck { get; init; }
+    /// <summary>A newer version GitHub named last time, strictly checked (like 0.7.0), or null.</summary>
+    public string? NewestVersion { get; init; }
+    /// <summary>The version the owner was last told about by the clock, so each version gets one note.</summary>
+    public string? VersionToldFor { get; init; }
 
     public HogLimits ToLimits() => new(CpuLimit, MemoryLimit, Minutes, CooldownMinutes);
 
@@ -56,6 +64,9 @@ public sealed record AppSettings
         GameModeTicked = GameModeTicked ?? [],
         GameModeUnticked = GameModeUnticked ?? [],
         DuplicateFolders = DuplicateFolders ?? [],
+        // a hand-edited number must never reach the screen: only strictly checked version numbers are kept
+        NewestVersion = AppVersionNumber.TryParse(NewestVersion, out var nv) ? nv.ToString() : null,
+        VersionToldFor = AppVersionNumber.TryParse(VersionToldFor, out var tv) ? tv.ToString() : null,
     };
 
     static readonly object SaveLock = new();
