@@ -43,6 +43,8 @@ public sealed class MainForm : Form
     readonly VersionCheck _versions = new();
     int _versionAsking;
     DateTime _nextVersionTry;   // only when full-screen held it back; the daily rule itself is kept in the settings
+    DateTime _nextExtrasLook = DateTime.UtcNow + StartupFirstLook;
+    static readonly TimeSpan StartupExtrasEvery = TimeSpan.FromHours(6);
     static readonly TimeSpan StartupFirstLook = TimeSpan.FromMinutes(2), StartupLookEvery = TimeSpan.FromMinutes(30), StartupBusyRetry = TimeSpan.FromMinutes(5);
 
     public MainForm(bool startHidden)
@@ -149,7 +151,7 @@ public sealed class MainForm : Form
         if (!_settings.ClockTipShown)
         {
             _clock.Add(new ClockNote(ClockNote.Tip, "PitStop is still running by the clock",
-                "It will tell you if an app hogs your PC. Right-click its icon to turn warnings off or quit.", null, WaitForQuiet: false, Seconds: 8));
+                "It will tell you if an app hogs your PC. Right-click its icon to turn warnings off or quit.", null, Seconds: 8));   // waits for quiet like the others, so it never covers a game
             UpdateSettings(s => s with { ClockTipShown = true });
         }
     }
@@ -386,7 +388,7 @@ public sealed class MainForm : Form
             // GameNotes counts the reports while the note waits; the queue only gets it once it may show
             if (!_clock.IsWaiting(ClockNote.Game) && _notes.Take(_games.GameInFront != default, _games.GameInFront == default && FullScreenBusy()) is var (show, more))
             {
-                string title = NoteText.Cut($"After-game report: {show.Game}", 63);
+                string title = NoteText.Cut($"After-game report: {NoteText.Plain(show.Game)}", 63);
                 string text = NoteText.Cut(show.Headline + (more > 0 ? $" ({more} more on the Game mode screen.)" : "") + " Click to see the numbers.", 250);
                 _clock.Add(new ClockNote(ClockNote.Game, title, text, "game", show.Id));
             }
@@ -418,6 +420,10 @@ public sealed class MainForm : Form
             UpdateSettings(s => s with { VersionToldFor = v.ToString() });
             return n;
         }
+        // a note whose switch was turned off while it waited is dropped
+        if (n.Kind == ClockNote.Weekly && !_settings.WeeklyCheckOn) return null;
+        if (n.Kind == ClockNote.Game && !_settings.AfterGameReportOn) return null;
+        if (n.Kind == ClockNote.Hog && !_settings.WarningsOn) return null;
         if (n.Kind != ClockNote.Startup) return n;
         if (!_settings.NewStartupNoteOn) return null;
         var untold = _bridge.StartupWatch.Untold();
@@ -432,7 +438,8 @@ public sealed class MainForm : Form
 
     /// <summary>
     /// Looks at the startup list 2 minutes after PitStop starts and then every 30 minutes (never while a game or anything
-    /// full-screen is in front). Reading it is the same quick read the Startup screen does. Looks only: nothing is switched off.
+    /// full-screen is in front): the Run lists and Startup folders each time, scheduled tasks and Store apps every 6 hours.
+    /// Looks only: nothing is switched off.
     /// </summary>
     void MaybeLookAtStartup()
     {
@@ -445,7 +452,10 @@ public sealed class MainForm : Form
             try
             {
                 if (FullScreenBusy()) { _nextStartupLook = DateTime.UtcNow + StartupBusyRetry; return; }
-                var untold = _bridge.LookAtStartup();
+                // scheduled tasks and Store apps take longer to read than the Run lists: by the clock they're read every 6 hours
+                bool extras = DateTime.UtcNow >= _nextExtrasLook;
+                var untold = _bridge.LookAtStartup(extras);
+                if (extras && untold is not null) _nextExtrasLook = DateTime.UtcNow + StartupExtrasEvery;
                 if (untold is null) _nextStartupLook = DateTime.UtcNow + StartupBusyRetry;   // the known list was busy: look again soon
                 else if (untold.Count > 0)
                 {
@@ -524,8 +534,8 @@ public sealed class MainForm : Form
     /// <summary>Too-much-use warnings go first in the queue, and don't wait for a game to end (they are about now).</summary>
     void Warn(List<HogWarning> warnings)
     {
-        string title = warnings.Count == 1 ? $"{warnings[0].App} is hogging your PC" : $"{warnings.Count} apps are hogging your PC";
-        string text = string.Join("\n", warnings.Select(w => w.Text)) + "\nClick to see what's using your PC.";
+        string title = warnings.Count == 1 ? $"{NoteText.Plain(warnings[0].App)} is hogging your PC" : $"{warnings.Count} apps are hogging your PC";
+        string text = string.Join("\n", warnings.Select(w => NoteText.Plain(w.Text))) + "\nClick to see what's using your PC.";
         _clock.Add(new ClockNote(ClockNote.Hog, NoteText.Cut(title, 63), NoteText.Cut(text, 250), "overview", WaitForQuiet: false));
     }
 

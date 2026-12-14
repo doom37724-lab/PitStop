@@ -74,11 +74,14 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     /// Everything: the Run lists and Startup folders, then scheduled tasks and Store apps that run at sign-in or start-up.
     /// Reading tasks has a time limit; what didn't come in time isn't shown (and its place isn't counted as read).
     /// </summary>
-    public StartupList ReadAll(CancellationToken ct = default)
+    /// <param name="remember">false for the look by the clock: what the owner saw on the Startup screen stays what a switch is checked against.</param>
+    /// <param name="extras">false: only the Run lists and Startup folders (tasks and Store apps aren't read, and their places aren't counted as read).</param>
+    public StartupList ReadAll(CancellationToken ct = default, bool remember = true, bool extras = true)
     {
         var (items, kinds) = (ReadClassic ?? Read)();
         ExtrasRead extra;
-        try { extra = Extras.Read(ct); }
+        if (!extras) extra = new([], [], false, false, false);
+        else try { extra = Extras.Read(ct); }
         catch (Exception e) when (e is not OutOfMemoryException) { ErrorLog.Shared.Add("reading scheduled tasks and Store apps", e); extra = new([], [], false, false, false); }
         int hidden = 0;
         var more = new List<StartupItem>();
@@ -88,14 +91,13 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
             {
                 if (StartupExtras.IsWindowsOwn(t, WindowsDir, ProgramFilesDir)) { hidden++; continue; }
                 var item = MakeTask(t);
-                _listed[item.Id] = (StartupExtras.Print(t), item.Name);
+                if (remember) _listed[item.Id] = (StartupExtras.Print(t), item.Name);
                 more.Add(item);
             }
             foreach (var a in extra.StoreApps)
             {
                 var item = MakeStore(a);
-                _listed[item.Id] = (StartupExtras.Print(a), item.Name);
-                _onByDefault[item.Id] = a.OnByDefault;
+                if (remember) { _listed[item.Id] = (StartupExtras.Print(a), item.Name); _onByDefault[item.Id] = a.OnByDefault; }
                 more.Add(item);
             }
         }
@@ -109,7 +111,9 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     {
         var exe = StartupExtras.Expand(t.ExePath, WindowsDir, ProgramFilesDir);
         string? publisher = null; string? desc = null;
-        if (exe is not null && Path.IsPathFullyQualified(exe) && File.Exists(exe))
+        // a task run through cmd, PowerShell, rundll32 and the like is named by the task, never "Windows PowerShell, by Microsoft"
+        bool host = exe is not null && StartupExtras.IsScriptHost(exe);
+        if (exe is not null && !host && Path.IsPathFullyQualified(exe) && File.Exists(exe))
             try { var vi = FileVersionInfo.GetVersionInfo(exe); publisher = vi.CompanyName?.Trim(); desc = vi.FileDescription?.Trim(); } catch { }
         string name = StartupWatch.Clean(!string.IsNullOrEmpty(desc) && desc.Length <= 40 ? desc : t.Name);
         var (what, verdict, why) = StartupKnowledge.Lookup(exe is null ? t.Name : Path.GetFileNameWithoutExtension(exe), t.Name, publisher);
@@ -293,7 +297,7 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
                 }
                 else
                 {
-                    int bang = key.LastIndexOf('!');
+                    int bang = key.IndexOf('!');   // a package family name never holds "!"; a task id may
                     if (bang <= 0) continue;
                     string family = key[..bang], task = key[(bang + 1)..];
                     var state = Extras.StoreState(family, task);
@@ -360,7 +364,7 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { return false; }
     }
 
-    static (string family, string task) SplitStore(string key) { int bang = key.LastIndexOf('!'); return (key[..bang], key[(bang + 1)..]); }
+    static (string family, string task) SplitStore(string key) { int bang = key.IndexOf('!'); return (key[..bang], key[(bang + 1)..]); }
 
     /// <summary>
     /// The admin helper only ever writes Windows' startup on/off switches: anything else is refused,

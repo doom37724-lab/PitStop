@@ -9,7 +9,11 @@ namespace PitStop.Core;
 /// <summary>A scheduled task as Windows' Task Scheduler gives it. Only what PitStop needs to show and judge it.</summary>
 public sealed record RawTask(
     string Path, string Name, bool Enabled, bool AtSignIn, bool AtBoot, string? Author, string? ExePath, string? Arguments,
-    bool ComHandler, string? UserId, bool RunHighest, bool IsYours, bool ForGroup, string Xml);
+    bool ComHandler, string? UserId, bool RunHighest, bool IsYours, bool ForGroup, string Xml)
+{
+    /// <summary>Programs the task runs after the first one (a task can run several, one after the other).</summary>
+    public IReadOnlyList<(string? Exe, string? Args)> MoreActions { get; init; } = [];
+}
 
 /// <summary>
 /// A Store app's startup task: its package family, the task's id from the app's manifest, and the switch Windows keeps for it
@@ -49,39 +53,71 @@ public static class StartupExtras
 
     /// <summary>
     /// Windows' own tasks are hidden, with one count line. The folder alone doesn't decide it (anything can put a task in
-    /// \Microsoft\Windows\): the task must be in Microsoft's folder AND run a Windows part (a built-in handler, or a program
-    /// inside the Windows folder or Windows' own security folders), AND not be written by someone else.
+    /// \Microsoft\Windows\): the task must be in Microsoft's folder, not be written by someone else, and EVERY program it runs
+    /// must be a Windows part: a built-in handler, or a program in Windows' System32 or SysWOW64 folder or Windows' own security
+    /// folders (not the whole Windows folder: some folders in it, like Temp, can be written by anyone), with nothing in its
+    /// arguments that points elsewhere. A script host (cmd, PowerShell, rundll32 and the like) told to run something counts as
+    /// not Windows' own. When in doubt the task is shown, never hidden.
     /// </summary>
     public static bool IsWindowsOwn(RawTask t, string windowsDir, string programFiles)
     {
         if (!t.Path.StartsWith(@"\Microsoft\Windows\", StringComparison.OrdinalIgnoreCase)) return false;
         if (t.Author is { Length: > 0 } a && !LooksMicrosoft(a)) return false;
-        if (t.ComHandler && t.ExePath is null) return true;
-        var exe = Expand(t.ExePath, windowsDir, programFiles);
-        if (exe is null) return false;
-        if (exe.Contains("..", StringComparison.Ordinal)) return false;
-        string[] own = [Slash(windowsDir), Slash(System.IO.Path.Combine(programFiles, "Windows Defender")),
-            Slash(System.IO.Path.Combine(programFiles, "Windows Defender Advanced Threat Protection"))];
-        // a bare program name counts only for Windows' own well-known programs (another name could be found in a folder anyone can write to)
-        bool ownExe = !exe.Contains('\\') && !exe.Contains('/')
-            ? BareWindowsPrograms.Contains(System.IO.Path.GetFileNameWithoutExtension(exe))
-            : own.Any(o => exe.StartsWith(o, StringComparison.OrdinalIgnoreCase));
-        return ownExe && !ArgumentsReachOut(t.Arguments, own);
+        string[] own = [Slash(windowsDir) + "System32\\", Slash(windowsDir) + "SysWOW64\\",
+            Slash(programFiles) + "Windows Defender\\", Slash(programFiles) + "Windows Defender Advanced Threat Protection\\"];
+        var actions = new List<(string? Exe, string? Args)>();
+        if (t.ExePath is not null) actions.Add((t.ExePath, t.Arguments));
+        actions.AddRange(t.MoreActions);
+        if (actions.Count == 0) return t.ComHandler && t.Author is { Length: > 0 };   // a built-in handler, written by Microsoft
+        return actions.All(x => OwnAction(x.Exe, x.Args, own, windowsDir, programFiles));
     }
 
+    static bool OwnAction(string? exePath, string? args, string[] own, string windowsDir, string programFiles)
+    {
+        var exe = Expand(exePath, windowsDir, programFiles);
+        if (exe is null || exe.Contains("..", StringComparison.Ordinal) || exe.Contains('%')) return false;
+        var name = ProgramName(exe);
+        // a bare program name counts only for Windows' own well-known programs (another name could be found in a folder anyone can write to)
+        bool ownExe = !exe.Contains('\\') && !exe.Contains('/')
+            ? BareWindowsPrograms.Contains(name)
+            : own.Any(o => exe.StartsWith(o, StringComparison.OrdinalIgnoreCase));
+        if (!ownExe) return false;
+        if (ScriptHosts.Contains(name) && !OnlySwitches(args)) return false;
+        return !ArgumentsReachOut(args, own);
+    }
+
+    /// <summary>"C:\\x\\cmd.exe" → "cmd". By hand, so it works the same in the tests off Windows.</summary>
+    static string ProgramName(string exe)
+    {
+        var file = exe.Trim().Trim('"');
+        file = file[(file.LastIndexOfAny(['\\', '/']) + 1)..];
+        return file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".com", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
+    }
+
+    /// <summary>Is it a program that runs whatever it's told to (cmd, PowerShell, rundll32…)?</summary>
+    public static bool IsScriptHost(string exe) => ScriptHosts.Contains(ProgramName(exe));
+
     static readonly HashSet<string> BareWindowsPrograms = new(StringComparer.OrdinalIgnoreCase)
-    { "rundll32", "svchost", "taskhostw", "sc", "schtasks", "wermgr", "compattelrunner", "defrag", "cleanmgr", "sdclt", "dism", "wsqmcons", "lpremove", "bthudtask" };
+    { "svchost", "taskhostw", "sc", "schtasks", "wermgr", "compattelrunner", "defrag", "cleanmgr", "sdclt", "dism", "wsqmcons", "lpremove", "bthudtask" };
+
+    /// <summary>Programs that run whatever they're told to. Given anything but switches, the task isn't counted as Windows' own.</summary>
+    static readonly HashSet<string> ScriptHosts = new(StringComparer.OrdinalIgnoreCase)
+    { "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32", "rundll32", "msiexec", "conhost", "forfiles", "wmic", "bash", "wsl" };
+
+    /// <summary>Arguments made only of switches like /d or -NoProfile (no file, no command).</summary>
+    static bool OnlySwitches(string? args) =>
+        string.IsNullOrWhiteSpace(args) || args.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(w => w.Length <= 24 && (w[0] is '/' or '-') && w.Skip(1).All(char.IsLetter));
 
     /// <summary>
-    /// A Windows program that's told to run something from elsewhere (like cmd.exe with a file in a user folder) isn't Windows' own:
-    /// any full path in the arguments must be inside Windows' own folders, and user-folder shortcuts like %APPDATA% count as elsewhere.
+    /// A Windows program that's told to run something from elsewhere (like a file in a user folder) isn't Windows' own: any full
+    /// path in the arguments must be inside Windows' own folders, and any %name% other than %windir% or %SystemRoot% counts as elsewhere.
     /// </summary>
     static bool ArgumentsReachOut(string? args, string[] own)
     {
         if (string.IsNullOrWhiteSpace(args)) return false;
-        foreach (var v in new[] { "%appdata%", "%localappdata%", "%userprofile%", "%temp%", "%tmp%", "%public%", "%programdata%", "%homepath%", "%onedrive%", "\\\\" })
-            if (args.Contains(v, StringComparison.OrdinalIgnoreCase)) return true;
-        if (args.Contains("..", StringComparison.Ordinal)) return true;
+        if (args.Contains(@"\\", StringComparison.Ordinal) || args.Contains("//", StringComparison.Ordinal) || args.Contains("..", StringComparison.Ordinal)) return true;
+        foreach (System.Text.RegularExpressions.Match v in System.Text.RegularExpressions.Regex.Matches(args, "%[^%]*%"))
+            if (!v.Value.Equals("%windir%", StringComparison.OrdinalIgnoreCase) && !v.Value.Equals("%SystemRoot%", StringComparison.OrdinalIgnoreCase)) return true;
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(args, @"[A-Za-z]:[\\/][^""\s,;]*"))
             if (!own.Any(o => m.Value.Replace('/', '\\').StartsWith(o, StringComparison.OrdinalIgnoreCase))) return true;
         return false;
@@ -135,11 +171,13 @@ public static class StartupExtras
     public static string? Careful(string? name, string? publisher, string? file)
     {
         var text = $" {name} {publisher} {System.IO.Path.GetFileNameWithoutExtension(file ?? "")} ".ToLowerInvariant();
-        if (SecurityWords.Any(text.Contains))
+        // whole words only, so "preset" isn't ESET and "intelligent" isn't Intel
+        bool Has(string w) => System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<![a-z0-9])" + System.Text.RegularExpressions.Regex.Escape(w.Trim()) + @"(?![a-z0-9])");
+        if (SecurityWords.Any(Has))
             return "This looks like a security program. If it's switched off at startup, it may not protect your PC until you open it.";
-        if (BackupWords.Any(text.Contains))
+        if (BackupWords.Any(Has))
             return "This looks like a backup or sync program. If it's switched off at startup, your files won't be backed up or synced until you open it.";
-        if (DriverWords.Any(text.Contains))
+        if (DriverWords.Any(Has))
             return "This looks like a helper for a driver or device (sound, graphics, touchpad, keys). Some buttons or settings may stop working until you open it.";
         return null;
     }
@@ -216,7 +254,7 @@ public sealed class WindowsStartupExtras : IStartupExtras
                     }
                     foreach (dynamic sub in f.GetFolders(0)) folders.Push(sub);
                 }
-                catch (Exception e) when (e is COMException or UnauthorizedAccessException) { }   // a folder you may not read is skipped
+                catch (Exception e) when (e is COMException or UnauthorizedAccessException or IOException) { }   // a folder you may not read, or one that went away, is skipped
             }
         }
         finally { Marshal.FinalReleaseComObject(svc); }
@@ -242,20 +280,23 @@ public sealed class WindowsStartupExtras : IStartupExtras
             }
             if (!signIn && !boot) return null;
             string? exe = null, args = null; bool com = false;
+            var more = new List<(string?, string?)>();
             foreach (dynamic a in def.Actions)
             {
                 int type = a.Type;
-                if (type == ActionExec && exe is null) { exe = a.Path; args = a.Arguments; }
+                if (type == ActionExec) { string? pa = a.Path, ar = a.Arguments; if (exe is null) { exe = pa; args = ar; } else more.Add((pa, ar)); }
                 else if (type == ActionCom) com = true;
+                else more.Add((null, null));   // mail or message actions (old kinds): never Windows' own
             }
             dynamic p = def.Principal;
             string? user = p.UserId; string? group = p.GroupId;
             int runLevel = p.RunLevel;
             string? author = def.RegistrationInfo.Author;
             return new RawTask((string)t.Path, (string)t.Name, (bool)t.Enabled, signIn, boot, author, exe, args, com, user,
-                runLevel == RunLevelHighest, !string.IsNullOrEmpty(user) && IsMe(user, me), !string.IsNullOrEmpty(group), (string)t.Xml);
+                runLevel == RunLevelHighest, !string.IsNullOrEmpty(user) && IsMe(user, me), !string.IsNullOrEmpty(group), (string)t.Xml)
+            { MoreActions = more };
         }
-        catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidCastException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }
+        catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidCastException or IOException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }
     }
 
     static bool IsMe(string who, System.Security.Principal.WindowsIdentity me)
@@ -275,7 +316,7 @@ public sealed class WindowsStartupExtras : IStartupExtras
             dynamic t = folder.GetTask(path[(cut + 1)..]);
             return Raw(t, System.Security.Principal.WindowsIdentity.GetCurrent());
         }
-        catch (COMException) { return null; }   // gone
+        catch (Exception e) when (e is COMException or FileNotFoundException or DirectoryNotFoundException) { return null; }   // gone
         finally { Marshal.FinalReleaseComObject(svc); }
     }
 

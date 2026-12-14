@@ -388,6 +388,7 @@ sealed class Bridge
                 Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                 try
                 {
+                    int deletesAtStart = StorageGrowth.Deletes;   // a "Delete" while this scan runs wins
                     var progress = new ThrottledFiles(v => Send("sx.progress", new { path, files = v.files, where = v.where }));
                     var level = _storage.Open(path, progress, cts.Token);
                     // a whole drive measured just now, start to finish: compare it with the last scan of the same drive
@@ -396,7 +397,7 @@ sealed class Bridge
                     {
                         var summary = StorageGrowth.Summarize(drive, VolumeIdOf(level.Path), DateTime.UtcNow, level.Bytes, level.Partial,
                             _storage.Measured(level.Path, StorageGrowth.MaxDepth));
-                        var grew = StorageGrowth.CompareAndRemember(summary);
+                        var grew = StorageGrowth.CompareAndRemember(summary, deletesAtStart, Directory.Exists);
                         lock (_grew) { if (grew is null) _grew.Remove(drive); else _grew[drive] = grew; }
                     }
                     GrowthResult? shown = null;
@@ -654,11 +655,11 @@ sealed class Bridge
 
     // ---------- new at startup ----------
 
-    StartupList FullStartupList()
+    StartupList FullStartupList(bool remember = true, bool extras = true)
     {
         if (ReadStartupAll is { } all) return all();
         if (ReadStartup is { } quick) { var (items, kinds) = quick(); return new(items, kinds, 0, false, true); }
-        return _startup.ReadAll();
+        return _startup.ReadAll(remember: remember, extras: extras);
     }
 
     object StartupView(StartupList l) => new { items = l.Items, newIds = NewStartupIds(), reading = false, hidden = l.WindowsTasksHidden, slow = l.TimedOut };
@@ -684,9 +685,11 @@ sealed class Bridge
     /// The look by the clock (from MainForm's loop, off the window's thread). The entries the owner hasn't been told about yet,
     /// or null when the known list was busy (look again later). Never shows anything itself.
     /// </summary>
-    public List<StartupSeen>? LookAtStartup()
+    /// <param name="withExtras">false: only the Run lists and Startup folders this time (tasks and Store apps are read less often by the clock).</param>
+    public List<StartupSeen>? LookAtStartup(bool withExtras = true)
     {
-        var list = FullStartupList();
+        // remember: false, so a switch on the Startup screen is still checked against what the owner saw there
+        var list = FullStartupList(remember: false, extras: withExtras);
         var check = StartupWatch.Check(list.Items.Select(Startup.Seen), list.KindsRead);
         return check.Busy ? null : StartupWatch.Untold();
     }

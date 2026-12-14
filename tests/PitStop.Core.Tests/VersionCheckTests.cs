@@ -307,9 +307,9 @@ public class VersionCheckTests
         q.Add(new ClockNote(ClockNote.Hog, "h", "h", "overview", WaitForQuiet: false));
         Assert.Equal(ClockNote.Hog, q.Next(t, false, false)!.Kind);             // warnings first
         Assert.Null(q.Next(t.AddSeconds(5), false, false));                     // one at a time
-        Assert.Equal(ClockNote.Version, q.Next(t.AddSeconds(13), false, false)!.Kind);
+        Assert.Equal(ClockNote.Version, q.Next(t.AddSeconds(63), false, false)!.Kind);
         Assert.Equal("settings", q.Clicked()!.View);                           // a click opens Settings
-        Assert.Equal(ClockNote.Weekly, q.Next(t.AddSeconds(26), false, false)!.Kind);   // nothing was pushed away
+        Assert.Equal(ClockNote.Weekly, q.Next(t.AddSeconds(126), false, false)!.Kind);   // nothing was pushed away
         Assert.Equal(0, q.WaitingCount);
     }
 }

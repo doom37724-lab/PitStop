@@ -309,10 +309,11 @@ public class ClockNotesTests
         var first = q.Next(T0, false, false);
         Assert.Equal(ClockNote.Game, first?.Kind);
         Assert.Null(q.Next(T0.AddSeconds(5), false, false));            // the first is still showing
-        Assert.True(q.IsWaiting(ClockNote.Game));                       // counts while showing
-        var second = q.Next(T0.AddSeconds(12), false, false);
+        Assert.True(q.IsWaiting(ClockNote.Game, T0.AddSeconds(5)));     // counts while showing
+        Assert.Null(q.Next(T0.AddSeconds(30), false, false));           // Windows may keep a note up longer: no word yet that it's gone
+        var second = q.Next(T0.AddSeconds(63), false, false);
         Assert.Equal(ClockNote.Startup, second?.Kind);
-        Assert.Null(q.Next(T0.AddSeconds(30), false, false));
+        Assert.Null(q.Next(T0.AddSeconds(70), false, false));
     }
 
     [Fact]
@@ -338,7 +339,7 @@ public class ClockNotesTests
         Assert.Equal("game", c?.View);
         Assert.Equal("report-1", c?.Report);
         Assert.Null(q.Clicked());                                        // each counts once
-        q.Next(T0.AddSeconds(20), false, false);
+        q.Next(T0.AddSeconds(4), false, false);                          // a click closes the note: the next may come soon after
         Assert.Equal("startup", q.Clicked()?.View);
     }
 
@@ -363,7 +364,7 @@ public class ClockNotesTests
         Assert.Equal(0, q.WaitingCount);
         // and one brought up to date just before it shows
         q.Add(N(ClockNote.Startup, "startup"));
-        var u = q.Next(T0.AddSeconds(30), false, false, x => x with { Title = "updated" });
+        var u = q.Next(T0.AddSeconds(63), false, false, x => x with { Title = "updated" });
         Assert.Equal("updated", u?.Title);
         Assert.Equal("updated", q.Clicked()?.Title);
     }
@@ -376,8 +377,64 @@ public class ClockNotesTests
         q.Add(N(ClockNote.Startup, "startup"));
         q.Add(N(ClockNote.Hog, waitForQuiet: false));
         Assert.Equal(ClockNote.Hog, q.Next(T0, false, false)?.Kind);
-        Assert.Equal(ClockNote.Weekly, q.Next(T0.AddSeconds(20), false, false)?.Kind);
-        Assert.Equal(ClockNote.Startup, q.Next(T0.AddSeconds(40), false, false)?.Kind);
+        Assert.Equal(ClockNote.Weekly, q.Next(T0.AddSeconds(63), false, false)?.Kind);
+        Assert.Equal(ClockNote.Startup, q.Next(T0.AddSeconds(126), false, false)?.Kind);
+    }
+
+    [Fact]
+    public void A_note_that_was_shown_stops_counting_as_waiting_once_it_is_gone()
+    {
+        // otherwise a second after-game note would wait until some other note came along
+        var q = new ClockNotes();
+        q.Add(N(ClockNote.Game, "game"));
+        q.Next(T0, false, false);
+        Assert.True(q.IsWaiting(ClockNote.Game, T0.AddSeconds(3)));
+        Assert.False(q.IsWaiting(ClockNote.Game, T0.AddSeconds(63)));    // timed out, with no word from Windows
+        q.Add(N(ClockNote.Game, "game"));
+        q.Next(T0.AddSeconds(70), false, false);
+        q.Closed(T0.AddSeconds(76));
+        Assert.False(q.IsWaiting(ClockNote.Game, T0.AddSeconds(79)));    // closed by Windows
+    }
+
+    [Fact]
+    public void A_late_click_after_the_note_closed_opens_just_the_window()
+    {
+        var q = new ClockNotes();
+        q.Add(new ClockNote(ClockNote.Game, "t", "x", "game", "report-1"));
+        q.Next(T0, false, false);
+        q.Closed(T0.AddSeconds(5));
+        Assert.Null(q.Clicked());
+    }
+
+    [Fact]
+    public void A_late_closed_from_an_older_note_does_not_end_the_one_showing_now()
+    {
+        var q = new ClockNotes();
+        q.Add(N(ClockNote.Weekly, "cleanup"));
+        q.Add(N(ClockNote.Startup, "startup"));
+        q.Next(T0, false, false);
+        q.Closed(T0.AddSeconds(0.5));
+        Assert.Null(q.Next(T0.AddSeconds(5), false, false));
+        Assert.Equal("cleanup", q.Clicked()?.View);
+    }
+
+    [Fact]
+    public void Many_notes_waiting_at_once_all_come_one_at_a_time()
+    {
+        var q = new ClockNotes();
+        foreach (var k in new[] { ClockNote.Weekly, ClockNote.Game, ClockNote.Startup, ClockNote.Version, ClockNote.Tip }) q.Add(N(k, k));
+        q.Add(N(ClockNote.Hog, "overview", waitForQuiet: false));
+        var seen = new List<string>();
+        var t = T0;
+        for (int i = 0; i < 6; i++)
+        {
+            var n = q.Next(t, false, false)!;
+            seen.Add(n.Kind);
+            Assert.Equal(n.View, q.Clicked()!.View);                      // each click opens that note's own screen
+            Assert.Null(q.Next(t.AddSeconds(0.5), false, false));       // never two at once
+            t = t.AddSeconds(4);
+        }
+        Assert.Equal([ClockNote.Hog, ClockNote.Weekly, ClockNote.Game, ClockNote.Startup, ClockNote.Version, ClockNote.Tip], seen);
     }
 }
 

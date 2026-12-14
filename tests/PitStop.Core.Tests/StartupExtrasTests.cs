@@ -64,7 +64,7 @@ public sealed class StartupExtrasTests : IDisposable
     public void Tasks_at_sign_in_or_start_up_are_listed_and_Windows_own_are_hidden_with_a_count()
     {
         _fake.Tasks[@"\Made Up Updater"] = Task(@"\Made Up Updater");
-        _fake.Tasks[@"\Microsoft\Windows\Made Up\Real Windows"] = Task(@"\Microsoft\Windows\Made Up\Real Windows", exe: @"%windir%\system32\rundll32.exe", author: "Microsoft Corporation");
+        _fake.Tasks[@"\Microsoft\Windows\Made Up\Real Windows"] = Task(@"\Microsoft\Windows\Made Up\Real Windows", exe: @"%windir%\system32\rundll32.exe", author: "Microsoft Corporation") with { Arguments = null };
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Handler"] = Task(@"\Microsoft\Windows\Made Up\Handler", exe: null, com: true, author: "$(@%SystemRoot%\\system32\\x.dll,-1)");
         // in Windows' folder, but runs a program from the user's own folders: not Windows' own, so it's shown
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Sneaky"] = Task(@"\Microsoft\Windows\Made Up\Sneaky", exe: @"C:\Made Up\AppData\sneaky.exe", author: "Microsoft Corporation");
@@ -73,15 +73,23 @@ public sealed class StartupExtrasTests : IDisposable
         // escapes the Windows folder with ..: shown
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Dots"] = Task(@"\Microsoft\Windows\Made Up\Dots", exe: @"C:\Windows\..\Made Up\x.exe", author: "Microsoft");
         // a bare Windows program name is Windows' own; any other bare name is shown
-        _fake.Tasks[@"\Microsoft\Windows\Made Up\Bare"] = Task(@"\Microsoft\Windows\Made Up\Bare", exe: "rundll32.exe", author: "Microsoft Corporation");
+        _fake.Tasks[@"\Microsoft\Windows\Made Up\Bare"] = Task(@"\Microsoft\Windows\Made Up\Bare", exe: "svchost.exe", author: "Microsoft Corporation");
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Bare Other"] = Task(@"\Microsoft\Windows\Made Up\Bare Other", exe: "updater.exe", author: "Microsoft Corporation");
         // a Windows program told to run a file from a user folder is shown
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Runs Elsewhere"] = Task(@"\Microsoft\Windows\Made Up\Runs Elsewhere", exe: @"C:\Windows\system32\cmd.exe", author: "Microsoft") with { Arguments = @"/c ""C:\Made Up\AppData\x.cmd""" };
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Runs Env"] = Task(@"\Microsoft\Windows\Made Up\Runs Env", exe: @"C:\Windows\system32\wscript.exe", author: "Microsoft") with { Arguments = "%APPDATA%\\x.vbs" };
+        // a program that runs whatever it's told (rundll32, PowerShell…) given more than switches: shown, even with Windows' own files
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Own Args"] = Task(@"\Microsoft\Windows\Made Up\Own Args", exe: @"C:\Windows\system32\rundll32.exe", author: "Microsoft") with { Arguments = @"C:\Windows\system32\x.dll,Run" };
+        _fake.Tasks[@"\Microsoft\Windows\Made Up\Encoded"] = Task(@"\Microsoft\Windows\Made Up\Encoded", exe: @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", author: "Microsoft Corporation") with { Arguments = "-w hidden -enc ZQBjAGgAbwA=" };
+        // any %name% but %windir% and %SystemRoot% points elsewhere; a folder anyone can write to inside Windows isn't Windows' own
+        _fake.Tasks[@"\Microsoft\Windows\Made Up\All Users"] = Task(@"\Microsoft\Windows\Made Up\All Users", exe: @"C:\Windows\system32\svchost.exe", author: "Microsoft") with { Arguments = @"-k ""%ALLUSERSPROFILE%\e.dll""" };
+        _fake.Tasks[@"\Microsoft\Windows\Made Up\Temp"] = Task(@"\Microsoft\Windows\Made Up\Temp", exe: @"C:\Windows\Temp\e.exe", author: "Microsoft");
+        // the first program is Windows' own, the second isn't: shown
+        _fake.Tasks[@"\Microsoft\Windows\Made Up\Second"] = Task(@"\Microsoft\Windows\Made Up\Second", exe: @"C:\Windows\system32\svchost.exe", author: "Microsoft")
+            with { MoreActions = [(@"C:\Made Up\Public\x.exe", null)] };
         var l = _startup.ReadAll();
-        Assert.Equal(4, l.WindowsTasksHidden);
-        Assert.Equal(7, l.Items.Count(i => i.Type == "task"));
+        Assert.Equal(3, l.WindowsTasksHidden);
+        Assert.Equal(12, l.Items.Count(i => i.Type == "task"));
         Assert.Contains(StartupExtras.TaskKind, l.KindsRead);
         Assert.Equal("Scheduled task, at sign-in", Item(@"Task|\Made Up Updater").Where);
     }
@@ -268,6 +276,9 @@ public sealed class StartupExtrasTests : IDisposable
     [InlineData("Made Up Backup", null, "backup")]
     [InlineData("OneDrive", "Microsoft Corporation", "backup")]
     [InlineData("Made Up Chat", "Made Up Ltd", null)]
+    [InlineData("Preset Manager", "Made Up Ltd", null)]          // whole words only: not ESET
+    [InlineData("Intelligent Notes", "Made Up Ltd", null)]       // not Intel
+    [InlineData("Made Up Helper", "Intel Corporation", "driver")]
     public void Security_driver_and_backup_programs_get_a_plain_warning(string name, string? publisher, string? kind)
     {
         var w = StartupExtras.Careful(name, publisher, null);

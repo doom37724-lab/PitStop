@@ -240,9 +240,9 @@ What it is: when a program adds itself to the apps that start with Windows, a no
 
 **One note for several.** Everything new since the last look goes in one note ("3 apps now start with Windows" with the first two names). If PitStop was closed, the next look after it starts compares with the kept list, so what was added meanwhile is told then. A new entry that's gone again before the note shows isn't told. Opening the Startup screen counts as seeing what's new there, so a waiting note about those entries is dropped. Entries stay marked New on the Startup screen for 7 days.
 
-**When it looks, and the cost.** 2 minutes after PitStop starts (so it doesn't add to the busy sign-in time), then every 30 minutes, and when the Startup screen is opened. It never looks while a game or anything full-screen is in front. One look reads about 5 registry keys and 2 folders, the same quick read the Startup screen does, plus reading and writing one small file: a few milliseconds every 30 minutes, nothing in between. A Windows change signal (watching the registry keys) was considered and not used: it would keep five watches open all the time and wake PitStop for every unrelated write to those keys (each switch flip, every app's own update), for a gain of telling a few minutes sooner.
+**When it looks, and the cost.** 2 minutes after PitStop starts (so it doesn't add to the busy sign-in time), then every 30 minutes, and when the Startup screen is opened. It never looks while a game or anything full-screen is in front. One look reads about 5 registry keys and 2 folders, plus reading and writing one small file: a few milliseconds every 30 minutes, nothing in between. Since job 5 the clock look also reads scheduled tasks and Store apps, but only every 6 hours (the first time 2 minutes after start), because reading Task Scheduler costs more time and memory than the registry. A new task can so be told up to 6 hours late. The look by the clock only notes what's new; it never changes what the Startup screen has listed. A Windows change signal (watching the registry keys) was considered and not used: it would keep five watches open all the time and wake PitStop for every unrelated write to those keys (each switch flip, every app's own update), for a gain of telling a few minutes sooner.
 
-**The notes by the clock, one at a time.** Windows shows one note at a time and a new one replaces the one showing, and a click only says "the note was clicked". So all of PitStop's notes (too-much-use warnings, the weekly check, the after-game report, New at startup) now wait their turn in one queue: one shows, then the next after it closes (plus 2 seconds). Too-much-use warnings go first and don't wait for a game to end, because they're about now; the rest wait while a game or anything full-screen is in front. A click opens the screen of the note that was clicked. Two waiting notes of the same kind become one (each kind already counts what's waiting).
+**The notes by the clock, one at a time.** Windows shows one note at a time and a new one replaces the one showing, and a click only says "the note was clicked". So all of PitStop's notes (too-much-use warnings, the weekly check, the after-game report, New at startup) now wait their turn in one queue: one shows, then the next after it closes (plus 2 seconds). Too-much-use warnings go first and don't wait for a game to end, because they're about now; the rest wait while a game or anything full-screen is in front. A click opens the screen of the note that was clicked. Two waiting notes of the same kind become one (each kind already counts what's waiting). If Windows never says the note closed, the next one waits at most about a minute. A click that comes after the note closed opens just the window. A note whose switch was turned off while it waited is dropped, and the first "still running by the clock" tip also waits for the game to end. App and game names in notes are shown as plain text (hidden marks and line breaks taken out).
 
 **Where it's kept.** `startup-known.json` next to the settings, only on this PC: each entry's place, its name there, the name shown, when it was first seen and whether the owner was told. No commands or paths. At most 1,000 entries and 512 KB. Names are plain text, cut to 80 letters, with control and hidden characters taken out.
 
@@ -260,10 +260,14 @@ as read, so the "New at startup" watch never calls a task gone because of a slow
 **Which tasks are Windows' own** (hidden, with one count line). All four must hold, so a folder name alone is never enough:
 1. it is under `\Microsoft\Windows\` in Task Scheduler,
 2. its author is empty or Microsoft (including Windows' resource-string authors),
-3. it runs a built-in handler with no program, or one of Windows' own well-known programs by bare name (like rundll32.exe),
-   or a program inside the Windows folder or Windows Defender's folder, with no `..` in the path,
-4. and its arguments don't point anywhere else: any full path in them must be inside those folders, and user-folder shortcuts
-   like %APPDATA% or a network path count as elsewhere.
+3. every one of its actions (not just the first) runs a program inside `Windows\System32`, `Windows\SysWOW64` or Windows
+   Defender's folder, or one of a short list of Windows' own programs by bare name, with no `..` or leftover `%...%` in the path;
+   a task with no program at all counts only when it has a Microsoft author and runs a built-in handler,
+4. and its arguments don't point anywhere else: any full path in them must be inside those folders, and a network path, `..`,
+   or any `%...%` other than %windir% and %SystemRoot% counts as elsewhere.
+Programs that run other code (cmd, PowerShell, script hosts, rundll32, regsvr32, msiexec, mshta, wmic, WSL and the like) count as
+Windows' own only with nothing but plain switches after them, so `powershell -enc ...` is always shown. Words like "ESET" or
+"Intel" in the warnings below are matched as whole words only.
 A task in Windows' folder that runs something from a user folder, directly or through cmd.exe or a script host, is shown,
 so nothing can hide there. Showing a Windows task by mistake is harmless; hiding someone else's would not be.
 
@@ -306,18 +310,22 @@ It holds folder names, so it is never put in the test report or the error list. 
 button to delete it.
 
 **Comparing.**
-- Changes under 100 MB are left out (and counted).
+- Folders that grew by less than 100 MB are left out (and counted). Folders that got smaller aren't counted or listed: the card
+  is about what grew.
 - A folder that couldn't be measured fully in either scan (locked by Windows) is "can't tell", never growth. If anything
   couldn't be measured, the change of the whole drive is "can't tell" too.
 - Another drive with the same letter, or no serial number from Windows: "can't tell", nothing compared.
 - A folder that wasn't in the last summary is "new, or under 50 MB last time" (the summary doesn't keep small folders, so PitStop
   can't tell which).
-- A new folder about the same size as one that's gone (within 5%, or 50 MB) "looks moved or renamed" and isn't growth; folders
+- A new folder about the same size as one that's gone (within 5%, or 50 MB) "looks moved or renamed" and isn't growth. A folder
+  that's still there but now under 50 MB isn't "gone", so it can't make another folder look moved; folders
   inside it aren't listed again. A folder moved here from another drive shows as new: PitStop can't see the other drive's side.
 - When most (80%) of a folder's growth is in a folder inside it, only the inner one is shown, so the same growth isn't listed
   three times. At most 20 lines.
 - The card shows the date of the scan it compares with. It only shows: its only buttons are Open (in File Explorer) and the
   delete-saved-sizes link.
+
+**Delete wins.** If the owner deletes the saved sizes while a drive scan is still running, that scan doesn't save them again.
 
 **Cost.** None while waiting by the clock. After a drive scan: one small file write (well under 1 MB).
 

@@ -178,4 +178,38 @@ public sealed class StorageGrowthTests : IDisposable
         map.Forget();
         Assert.True(map.Open(root).Fresh);
     }
+
+    [Fact]
+    public void A_folder_that_got_much_smaller_is_not_a_small_change_and_not_growth()
+    {
+        var r = StorageGrowth.Compare(Drive(Then, ("Games", 30 * GB, false), ("Videos", 2 * GB, false)),
+                                      Drive(Now, ("Games", 10 * GB, false), ("Videos", 2 * GB + 20 * MB, false)));
+        Assert.Empty(r.Items);
+        Assert.Equal(1, r.SmallChanges);             // only Videos (+20 MB); Games shrank and isn't counted
+    }
+
+    [Fact]
+    public void A_folder_that_only_got_smaller_than_the_size_kept_never_looks_moved()
+    {
+        // "Old" is still there (now under 50 MB, so it's not in the new summary); "New" is about the same size it was
+        var old = Drive(Then, ("Old", 400 * MB, false));
+        var now = Drive(Now, ("New", 400 * MB, false));
+        var r = StorageGrowth.Compare(old, now, p => p == @"C:\Old");
+        Assert.Equal("new", Assert.Single(r.Items).Kind);
+        Assert.Equal("moved", Assert.Single(StorageGrowth.Compare(old, now, _ => false).Items).Kind);
+        Assert.Equal("moved", Assert.Single(StorageGrowth.Compare(old, now, _ => throw new IOException("busy")).Items).Kind);
+    }
+
+    [Fact]
+    public void A_scan_that_was_running_when_the_summary_was_deleted_does_not_save_it_again()
+    {
+        var g = new StorageGrowth(_dir);
+        g.CompareAndRemember(Drive(Then, ("Games", 10 * GB, false)));
+        int atStart = g.Deletes;                     // the scan starts
+        Assert.True(g.Delete());                     // the owner deletes the summary while it runs
+        Assert.Null(g.CompareAndRemember(Drive(Now, ("Games", 12 * GB, false)), atStart));
+        Assert.False(g.HasSaved);
+        Assert.Equal("first", g.CompareAndRemember(Drive(Now, ("Games", 12 * GB, false)), g.Deletes)!.State);   // the next scan saves as usual
+        Assert.True(g.HasSaved);
+    }
 }

@@ -51,6 +51,7 @@ public sealed class StorageGrowth(string folder)
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     static readonly object Lock = new();
+    static int _deletes;
     string FilePath => System.IO.Path.Combine(folder, FileName);
 
     internal sealed record FileShape(int Version, List<DriveSummary>? Drives);
@@ -67,11 +68,18 @@ public sealed class StorageGrowth(string folder)
     /// <summary>Is anything saved? (For the Delete button.)</summary>
     public bool HasSaved { get { lock (Lock) return File.Exists(FilePath); } }
 
+    /// <summary>
+    /// Goes up by one each time the owner deletes the summary. A scan that started before a delete doesn't save afterwards, so
+    /// "Delete" is never undone by a scan that was still running.
+    /// </summary>
+    public int Deletes { get { lock (Lock) return _deletes; } }
+
     /// <summary>Deletes the saved summary. True when nothing is left.</summary>
     public bool Delete()
     {
         lock (Lock)
         {
+            _deletes++;
             try { File.Delete(FilePath); File.Delete(FilePath + ".tmp"); return !File.Exists(FilePath); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
         }
@@ -125,16 +133,19 @@ public sealed class StorageGrowth(string folder)
     /// <summary>
     /// Compares a finished scan with the last one of the same drive, then keeps the new summary in its place.
     /// When the file is busy nothing is compared or saved (null): the screen just shows no "What grew?" this time.
+    /// <paramref name="deletesAtStart"/> is <see cref="Deletes"/> from when the scan started: if the owner deleted the summary since,
+    /// nothing is compared or saved (null). <paramref name="stillThere"/> says whether a folder (full path) is still on the drive.
     /// </summary>
-    public GrowthResult? CompareAndRemember(DriveSummary now)
+    public GrowthResult? CompareAndRemember(DriveSummary now, int? deletesAtStart = null, Func<string, bool>? stillThere = null)
     {
         lock (Lock)
         {
+            if (deletesAtStart is int d0 && d0 != _deletes) return null;
             try
             {
                 var all = ReadAll();
                 var old = all.FirstOrDefault(d => d.Drive.Equals(now.Drive, StringComparison.OrdinalIgnoreCase));
-                var result = Compare(old, now);
+                var result = Compare(old, now, stillThere);
                 all.RemoveAll(d => d.Drive.Equals(now.Drive, StringComparison.OrdinalIgnoreCase));
                 all.Insert(0, now);   // first, so it's never the one left out
                 // the newest drives stay when there are too many; the file stays under its limit
@@ -153,8 +164,11 @@ public sealed class StorageGrowth(string folder)
         }
     }
 
-    /// <summary>What grew between two scans of a drive. Pure: reads and writes nothing.</summary>
-    public static GrowthResult Compare(DriveSummary? old, DriveSummary now)
+    /// <summary>
+    /// What grew between two scans of a drive. Reads and writes nothing itself; <paramref name="stillThere"/> (a full path) tells a
+    /// folder that is gone from one that only got smaller than the size that's kept, so a shrunk folder never "moved".
+    /// </summary>
+    public static GrowthResult Compare(DriveSummary? old, DriveSummary now, Func<string, bool>? stillThere = null)
     {
         if (old is null) return new("first", null, null, [], 0);
         if (old.VolumeId is not null && now.VolumeId is not null && old.VolumeId != now.VolumeId) return new("otherDrive", old.ScanUtc, null, [], 0);
@@ -164,16 +178,17 @@ public sealed class StorageGrowth(string folder)
         var before = old.Folders.GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var after = now.Folders.GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         // gone since the last scan (or shrunk below the size that's kept): a new folder of about the same size looks moved or renamed
-        var gone = before.Values.Where(b => !after.ContainsKey(b.Path)).ToList();
+        string root = now.Drive + "\\";
+        var gone = before.Values.Where(b => !after.ContainsKey(b.Path) && !SafeThere(stillThere, root + b.Path)).ToList();
         var candidates = new List<GrowthItem>();
         int small = 0;
-        string root = now.Drive + "\\";
         foreach (var a in after.Values)
         {
             if (before.TryGetValue(a.Path, out var b))
             {
                 long change = a.Bytes - b.Bytes;
-                if (change < Small) { if (Math.Abs(change) > 0) small++; continue; }
+                if (change <= 0) continue;                 // got smaller or stayed the same: not growth
+                if (change < Small) { small++; continue; }
                 candidates.Add(new(root + a.Path, Name(a.Path), b.Bytes, a.Bytes, a.Partial || b.Partial ? "cantTell" : "grew", null));
             }
             else
@@ -203,6 +218,13 @@ public sealed class StorageGrowth(string folder)
             .OrderBy(c => c.Kind == "moved" ? 1 : 0).ThenByDescending(c => c.Kind == "moved" ? c.Now : c.Change)
             .Take(MaxShown).ToList();
         return new("compared", old.ScanUtc, total, items, small);
+    }
+
+    static bool SafeThere(Func<string, bool>? stillThere, string path)
+    {
+        if (stillThere is null) return false;
+        try { return stillThere(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
     }
 
     static bool Similar(long a, long b) => Math.Abs(a - b) <= Math.Max(Small / 2, Math.Max(a, b) / 20);
