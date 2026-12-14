@@ -289,3 +289,35 @@ known, so nobody gets a pile of notes.
 **Not checked on Windows by the builder:** the Task Scheduler COM reading and switching, the Store app registry values and
 manifests, and the time limit with a real slow Task Scheduler. These were tested only with made-up stand-ins.
 
+# Job 6: "What grew?" in Storage (builder's calls, for the owner to check)
+
+**When.** Only after the owner scans a whole drive (picks a drive, or presses Refresh on it) and the scan runs to the end.
+A scan that is stopped early (the owner goes elsewhere) is not saved and not compared. Nothing is scanned in the background.
+Opening the drive again from sizes PitStop already has isn't a new scan; it shows the result of the last real one.
+
+**What is kept** (`storage-summary.json` in PitStop's own folder):
+- per drive: the drive letter, the drive's serial number (to notice when the letter now belongs to another drive), the time of the scan,
+  the total, and whether everything could be measured;
+- folders down to 3 levels below the drive (like `C:\Users\Name\Videos`), only those of 50 MB or more, at most 1500 per drive
+  (the biggest), names of at most 260 characters and no control characters;
+- at most 26 drives, and the whole file stays under 1 MB (the oldest drives go first). A file over 2 MB, or a damaged one, is
+  ignored and the next scan starts over. A busy file means no comparison this time.
+It holds folder names, so it is never put in the test report or the error list. Storage (on the card) and Settings each have a
+button to delete it.
+
+**Comparing.**
+- Changes under 100 MB are left out (and counted).
+- A folder that couldn't be measured fully in either scan (locked by Windows) is "can't tell", never growth. If anything
+  couldn't be measured, the change of the whole drive is "can't tell" too.
+- Another drive with the same letter, or no serial number from Windows: "can't tell", nothing compared.
+- A folder that wasn't in the last summary is "new, or under 50 MB last time" (the summary doesn't keep small folders, so PitStop
+  can't tell which).
+- A new folder about the same size as one that's gone (within 5%, or 50 MB) "looks moved or renamed" and isn't growth; folders
+  inside it aren't listed again. A folder moved here from another drive shows as new: PitStop can't see the other drive's side.
+- When most (80%) of a folder's growth is in a folder inside it, only the inner one is shown, so the same growth isn't listed
+  three times. At most 20 lines.
+- The card shows the date of the scan it compares with. It only shows: its only buttons are Open (in File Explorer) and the
+  delete-saved-sizes link.
+
+**Cost.** None while waiting by the clock. After a drive scan: one small file write (well under 1 MB).
+

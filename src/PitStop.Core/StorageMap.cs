@@ -2,7 +2,11 @@ namespace PitStop.Core;
 
 public sealed record StorageEntry(string Name, string Path, bool IsFolder, long Bytes, long Files, bool Partial);
 
-public sealed record StorageLevel(string Path, long Bytes, long Files, bool Partial, List<StorageEntry> Entries);
+public sealed record StorageLevel(string Path, long Bytes, long Files, bool Partial, List<StorageEntry> Entries)
+{
+    /// <summary>Everything in it was measured just now (nothing came from an earlier look), so it's a real new scan.</summary>
+    public bool Fresh { get; init; }
+}
 
 /// <summary>
 /// "What's taking up space?" like File Explorer, but with folder sizes. Looks only.
@@ -32,6 +36,7 @@ public sealed class StorageMap
         catch (Exception e) when (e is UnauthorizedAccessException or IOException) { return new(path, 0, 0, true, []); }
 
         long counted = 0;
+        bool fresh = true;
         foreach (var c in children)
         {
             ct.ThrowIfCancellationRequested();
@@ -40,16 +45,14 @@ public sealed class StorageMap
             (long bytes, long files, bool partial) size;
             bool known;
             lock (_lock) known = _sizes.TryGetValue(sub, out size);
-            if (!known)
-            {
-                size = Walk(sub, 0, ref counted, progress, ct);
-            }
+            if (!known) size = Walk(sub, 0, ref counted, progress, ct);
+            else fresh = false;
             entries.Add(new(c.Name, sub, true, size.bytes, size.files, size.partial));
         }
         long total = entries.Sum(e => e.Bytes), files = entries.Sum(e => e.Files);
         partial |= entries.Any(e => e.Partial);
         lock (_lock) _sizes[path] = (total, files, partial);
-        return new(path, total, files, partial, entries.OrderByDescending(e => e.Bytes).ToList());
+        return new(path, total, files, partial, entries.OrderByDescending(e => e.Bytes).ToList()) { Fresh = fresh };
     }
 
     (long bytes, long files, bool partial) Walk(string path, int depth, ref long counted, IProgress<(long, string)>? progress, CancellationToken ct)
@@ -75,6 +78,18 @@ public sealed class StorageMap
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException) { partial = true; }
         if (depth < RememberDepth) lock (_lock) _sizes[Norm(path)] = (bytes, files, partial);
         return (bytes, files, partial);
+    }
+
+    /// <summary>The folders measured inside <paramref name="root"/>, down to <paramref name="depth"/> levels, with their sizes.</summary>
+    public List<(string path, long bytes, bool partial)> Measured(string root, int depth)
+    {
+        root = Norm(root);
+        char sep = System.IO.Path.DirectorySeparatorChar;
+        string prefix = root.EndsWith(sep) ? root : root + sep;
+        lock (_lock)
+            return _sizes.Where(kv => kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && kv.Key.Length > prefix.Length
+                    && kv.Key[prefix.Length..].Count(c => c == sep) < depth)
+                .Select(kv => (kv.Key, kv.Value.bytes, kv.Value.partial)).ToList();
     }
 
     static long Safe(Func<long> f) { try { return f(); } catch { return 0; } }

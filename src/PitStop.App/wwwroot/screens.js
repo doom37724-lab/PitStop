@@ -443,6 +443,7 @@ function renderStorage() {
           <span class="sz">${e.partial ? "≥ " : ""}${h(e.size)}</span><span class="pc">${L.bytes ? (100 * e.bytes / L.bytes).toFixed(e.bytes / L.bytes < 0.1 ? 1 : 0) : 0}%</span>
           <span class="acts">${e.app ? `<button class="btn ghost small danger-ghost sx-un" data-p="${attr(e.path)}">Uninstall</button>` : ""}<button class="linkish open sx-show" data-p="${attr(e.path)}">${e.folder ? "Open" : "Show"}</button></span></li>`).join("") || `<li class="empty">This folder is empty.</li>`}</ul>
         ${L.more ? `<p class="muted small">…and ${num(L.more)} smaller items.</p>` : ""}</div>`;
+      html += grewHtml(L);
     }
   }
   body.innerHTML = html;
@@ -453,6 +454,42 @@ function renderStorage() {
   if ($("sxUnHere")) $("sxUnHere").onclick = () => uninstallApp(sx.level.app);
   body.querySelectorAll(".sx-show").forEach(b => b.onclick = () => host("sx.show", { path: b.dataset.p }));
   if ($("sxExplorer")) $("sxExplorer").onclick = () => host("sx.show", { path: sx.path });
+  body.querySelectorAll(".sx-forget").forEach(b => b.onclick = forgetSizes);
+}
+
+// "What grew?": only after the owner scans a whole drive; it only shows (the Open buttons are the ones above)
+const GREW_KIND = { __proto__: null, grew: "grew", new: "new", moved: "moved", cantTell: "cantTell" };
+function grewHtml(L) {
+  const g = L.grew && typeof L.grew === "object" ? L.grew : null;
+  const forget = L.saved ? `<button class="linkish sx-forget">Delete saved folder sizes</button>` : "";
+  if (!g) return forget ? `<p class="muted small sx-grew-none">${forget}</p>` : "";
+  const since = typeof g.since === "string" ? h(g.since) : "the last scan";
+  let inner;
+  if (g.state === "first") inner = `<p class="muted">This is the first scan of this drive PitStop has kept. Scan it again another day to see what grew.</p>`;
+  else if (g.state === "otherDrive") inner = `<p>Can't tell: this drive letter now belongs to a different drive than at the scan on ${since}. PitStop will compare from this scan on.</p>`;
+  else if (g.state === "unsure") inner = `<p>Can't tell: Windows didn't say which drive this is, so PitStop can't be sure it's the same drive as on ${since}.</p>`;
+  else if (g.state === "compared") {
+    const items = (Array.isArray(g.items) ? g.items : []).filter(i => i && GREW_KIND[i.kind]);
+    const t = g.total && typeof g.total === "object" ? g.total : null;
+    const totalLine = !t ? `Can't tell how much the whole drive changed: some folders couldn't be measured fully.`
+      : t.same ? `The whole drive is about the same size as on ${since}.`
+      : `Since ${since}, the folders PitStop measured ${t.up ? "grew" : "shrank"} by <b>${h(t.text)}</b> in all.`;
+    const row = i => {
+      const what = i.kind === "grew" ? `grew by <b>${h(i.change)}</b> to ${h(i.now)}`
+        : i.kind === "new" ? `is <b>${h(i.now)}</b>: new, or under 50 MB at the last scan`
+        : i.kind === "moved" ? `looks moved or renamed from <bdi>${h(i.movedFrom)}</bdi> (${h(i.now)}): not growth`
+        : `can't tell (some of it couldn't be measured fully); at least ${h(i.now)} now`;
+      return `<li class="sxg-row sxg-${i.kind}"><span class="nm" title="${h(i.path)}"><bdi>${h(i.path)}</bdi></span><span class="meta">${what}</span>
+        <button class="linkish open sx-show" data-p="${attr(i.path)}">Open</button></li>`;
+    };
+    inner = `<p class="muted small">Compared with your scan of this drive on ${since}.</p><p>${totalLine}</p>${items.length ? `<ul class="rows sxg">${items.map(row).join("")}</ul>` : `<p class="muted">No folder grew by more than ${h(g.smallText || "100 MB")}.</p>`}
+      <p class="muted small">Changes smaller than ${h(g.smallText || "100 MB")} are left out${num(g.small) ? ` (${num(g.small)} folders)` : ""}. Folders deeper than three levels, and folders smaller than 50 MB, aren't kept between scans. A folder moved here from another drive shows as new.</p>`;
+  } else return forget ? `<p class="muted small sx-grew-none">${forget}</p>` : "";
+  return `<div class="card sx-grew"><div class="card-h"><h2>What grew?</h2>${forget}</div>${inner}</div>`;
+}
+async function forgetSizes() {
+  if (!await confirmBox("Delete saved folder sizes?", "<p>PitStop keeps the sizes of the biggest folders from your last scan of each drive, to show what grew. They stay on this PC. After deleting them, the next scan starts over.</p><p>Nothing else is deleted.</p>", "Delete them", true)) return;
+  host("sx.forget");
 }
 
 // ================= HISTORY =================
@@ -576,6 +613,7 @@ function renderSettings(s) {
   </div>
   <div class="card">
     <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop never sends anything online and never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline;white-space:normal">${h(s.dataFolder)}</span>.</div></div><div></div></div>
+    <div class="setrow"><div><b>Saved folder sizes</b><div class="meta">For "What grew?" in Storage, PitStop keeps the sizes of the biggest folders from your last scan of each drive. They hold folder names, stay on this PC, and are never put in a test report.</div></div><button class="btn ghost" id="seForgetSizes" ${s.storageSaved === true ? "" : "disabled"}>${s.storageSaved === true ? "Delete them" : "Nothing saved"}</button></div>
     <div class="setrow"><div><b>Test report</b><div class="meta">If something isn't right, this makes a short text about it, with your name and personal folders taken out. You see it first, and nothing is sent.</div></div><button class="btn ghost" id="seReport">Copy test report</button></div>
   </div>`;
   const out = () => { $("oCpu").textContent = $("seCpu").value + "%"; $("oMem").textContent = $("seMem").value + "%"; $("oMin").textContent = plural(+$("seMin").value, "min"); };
@@ -591,6 +629,7 @@ function renderSettings(s) {
   $("seGame").onchange = () => save(true);
   $("seNewStartup").onchange = () => save(true);
   $("seReport").onclick = () => { reportWait(true); host("rp.load"); };
+  $("seForgetSizes").onclick = forgetSizes;
 }
 
 // ---- test report: shown first, copied only when asked. PitStop copies the text it made itself; the page never sends it back. ----
@@ -712,6 +751,10 @@ window.PitStopScreens = {
         break;
       }
       case "sx.drives": sx.drives = m.drives; renderStorage(); break;
+      case "sx.forgot":
+        toast(m.ok ? "Saved folder sizes deleted." : "PitStop couldn't delete the saved folder sizes. Try again.", !m.ok);
+        if (m.ok) { if (sx.level) { sx.level.grew = null; sx.level.saved = false; } renderStorage(); const b = $("seForgetSizes"); if (b) { b.disabled = true; b.textContent = "Nothing saved"; } }
+        break;
       case "sx.progress": if (m.path === sx.path && sx.measuring) { sx.files = m.files; const b = $("sxBody").querySelector(".loading b"); if (b) b.textContent = m.files.toLocaleString(); } break;
       case "sx.level": {
         const norm = p => (p || "").toLowerCase().replace(/\\$/, "");

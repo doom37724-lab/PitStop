@@ -67,6 +67,12 @@ sealed class Bridge
     internal Action<string> OpenUri { get; init; } = uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
     /// <summary>The startup entries PitStop already knows, kept next to the settings, only on this PC (the tests give a made-up folder).</summary>
     internal StartupWatch StartupWatch { get; init; } = new(AppSettings.Folder) { IsOwn = IsPitStopsOwn };
+    /// <summary>"What grew?" in Storage: the small summary of the last scan of each drive (the tests give a temporary folder).</summary>
+    internal StorageGrowth StorageGrowth { get; init; } = new(AppSettings.Folder);
+    /// <summary>Which drive a drive letter is now (the tests give made-up ones).</summary>
+    internal Func<string, string?> VolumeIdOf { get; init; } = StorageGrowth.VolumeIdOf;
+    /// <summary>Drive letter -> what grew at its last full scan in this session (kept in memory only).</summary>
+    readonly Dictionary<string, GrowthResult> _grew = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Reads the startup list (the tests give made-up entries and never touch the registry or Task Scheduler).</summary>
     internal Func<(List<StartupItem> items, List<string> kindsRead)>? ReadStartup { get; init; }
     /// <summary>The whole list with scheduled tasks and Store apps (the tests give made-up ones).</summary>
@@ -384,6 +390,17 @@ sealed class Bridge
                 {
                     var progress = new ThrottledFiles(v => Send("sx.progress", new { path, files = v.files, where = v.where }));
                     var level = _storage.Open(path, progress, cts.Token);
+                    // a whole drive measured just now, start to finish: compare it with the last scan of the same drive
+                    var drive = StorageGrowth.DriveOf(level.Path);
+                    if (drive is not null && level.Fresh && !cts.IsCancellationRequested)
+                    {
+                        var summary = StorageGrowth.Summarize(drive, VolumeIdOf(level.Path), DateTime.UtcNow, level.Bytes, level.Partial,
+                            _storage.Measured(level.Path, StorageGrowth.MaxDepth));
+                        var grew = StorageGrowth.CompareAndRemember(summary);
+                        lock (_grew) { if (grew is null) _grew.Remove(drive); else _grew[drive] = grew; }
+                    }
+                    GrowthResult? shown = null;
+                    if (drive is not null) lock (_grew) _grew.TryGetValue(drive, out shown);
                     // folders that belong to exactly one installed app get an Uninstall button
                     var byFolder = _apps.List().Where(a => a.Location is not null && !InstalledApps.IsSideBySide(a.Name) && !InstalledApps.IsPitStop(a))
                         .GroupBy(a => a.Location!, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
@@ -394,10 +411,20 @@ sealed class Bridge
                         level.Path, requested, level.Bytes, size = Explain.Bytes(level.Bytes), level.Files, level.Partial, app = AppFor(level.Path),
                         entries = level.Entries.Take(300).Select(e => new { e.Name, e.Path, folder = e.IsFolder, e.Bytes, size = Explain.Bytes(e.Bytes), e.Files, e.Partial, app = e.IsFolder ? AppFor(e.Path) : null }),
                         more = Math.Max(0, level.Entries.Count - 300),
+                        grew = shown is null ? null : GrowthView(shown),
+                        saved = drive is not null && StorageGrowth.HasSaved,
                     });
                 }
                 catch (OperationCanceledException) { }
                 finally { Thread.CurrentThread.Priority = old; }
+                break;
+            }
+            case "sx.forget":
+            {
+                // the saved folder sizes for "What grew?" (folder names: the owner can delete them at any time)
+                bool ok = StorageGrowth.Delete();
+                if (ok) lock (_grew) _grew.Clear();
+                Send("sx.forgot", new { ok });
                 break;
             }
             case "sx.show":
@@ -576,6 +603,17 @@ sealed class Bridge
         }),
     };
 
+    /// <summary>"What grew?" for the page. Folder names go only to the page on this PC, never to the error list or a report.</summary>
+    static object GrowthView(GrowthResult g) => new
+    {
+        g.State,
+        since = g.SinceUtc?.ToLocalTime().ToString("ddd d MMM, h:mm tt", CultureInfo.InvariantCulture),
+        total = g.TotalChange is long t ? new { up = t > 0, same = Math.Abs(t) < StorageGrowth.Small, text = Explain.Bytes(Math.Abs(t)) } : null,
+        small = g.SmallChanges,
+        smallText = Explain.Bytes(StorageGrowth.Small),
+        items = g.Items.Select(i => new { i.Path, i.Name, i.Kind, i.MovedFrom, now = Explain.Bytes(i.Now), before = Explain.Bytes(i.Before), change = Explain.Bytes(Math.Abs(i.Change)) }),
+    };
+
     object SettingsView()
     {
         var s = _getSettings();
@@ -584,6 +622,7 @@ sealed class Bridge
             s.WarningsOn, s.CpuLimit, s.MemoryLimit, s.Minutes, s.DownloadsAgeDays, s.WeeklyCheckOn,
             afterGameOn = s.AfterGameReportOn,
             newStartupOn = s.NewStartupNoteOn,
+            storageSaved = StorageGrowth.HasSaved,
             lastWeeklyCheck = s.LastWeeklyCheck?.ToString("ddd d MMM"),
             startWithWindows = StartsWithWindows(),
             dataFolder = AppSettings.Folder,

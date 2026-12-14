@@ -42,7 +42,8 @@ public class BridgeTests : IDisposable
         { FoldersToScan = _ => _folders, ToClipboard = _copied.Add, ShellChanged = () => _shellChanged, StartAdmin = psi => { _adminAsked.Add(psi); return null; },
           CheckupReader = new MadeUpPc(), OpenUri = u => { lock (_opened) _opened.Add(u); }, CheckupTimeLimit = TimeSpan.FromSeconds(10),
           GameReports = new(Path.Combine(_dir, "reports")),
-          StartupWatch = new(Path.Combine(_dir, "startup")), ReadStartup = () => (_startupItems.ToList(), _startupKinds.ToList()) };
+          StartupWatch = new(Path.Combine(_dir, "startup")), ReadStartup = () => (_startupItems.ToList(), _startupKinds.ToList()),
+          StorageGrowth = new(Path.Combine(_dir, "storage")) };
     }
 
     public void Dispose()
@@ -187,6 +188,21 @@ public class BridgeTests : IDisposable
         Assert.Empty(_bridge.LookAtStartup()!);
         _startupItems = [MadeUpEntry("Old App")]; _startupKinds = ["UserRun"];
         Assert.Empty(_bridge.LookAtStartup()!);                                   // it was never called gone, so it isn't new now
+    }
+
+    // ---------- What grew? (made-up summary; no drive is scanned) ----------
+
+    [Fact]
+    public void Saved_folder_sizes_can_be_deleted_and_never_go_into_the_test_report()
+    {
+        Assert.False(Ask(new { type = "se.load" }, "se.state").GetProperty("storageSaved").GetBoolean());
+        _bridge.StorageGrowth.CompareAndRemember(new DriveSummary("C:", "1", DateTime.UtcNow, 0, false, [new FolderSize("Made Up Secret Folder", 1L << 30, false)]));
+        Assert.True(Ask(new { type = "se.load" }, "se.state").GetProperty("storageSaved").GetBoolean());
+        var report = Ask(new { type = "rp.load" }, "rp.show").GetProperty("text").GetString()!;
+        Assert.DoesNotContain("Made Up Secret Folder", report);
+        Assert.True(Ask(new { type = "sx.forget" }, "sx.forgot").GetProperty("ok").GetBoolean());
+        Assert.False(_bridge.StorageGrowth.HasSaved);
+        Assert.False(Ask(new { type = "se.load" }, "se.state").GetProperty("storageSaved").GetBoolean());
     }
 
     // ---------- history and uninstalling ----------

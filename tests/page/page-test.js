@@ -187,6 +187,12 @@
     ok(all(".sxrow .nm").every(e => e.textContent.includes(clean(n))), `Storage, ${kind}: rows show the name`);
     document.querySelector(".sx-show").click(); same(last("sx.show").path, path, `Storage, ${kind}: the real path is sent`);
     document.querySelector(".sxrow.folder").click(); same(last("sx.open").path, path, `Storage, ${kind}: the real folder is opened`);
+    open("storage"); sxOpen("C:\\");
+    say({ type: "sx.level", requested: "C:\\", path: "C:\\", size: "5 B", bytes: 5, files: 5, partial: false, more: 0, app: null, saved: true, entries: [],
+      grew: { state: "compared", since: n, small: 2, smallText: n, total: { up: true, same: false, text: n },
+        items: [{ path, name: n, kind: "grew", now: n, before: n, change: n }, { path: path + "3", name: n, kind: "moved", movedFrom: n, now: n }, { path: path + "4", name: n, kind: "cantTell", now: n }] } });
+    check(`What grew, ${kind}`, n);
+    document.querySelector(".sx-grew .sx-show").click(); same(last("sx.show").path, path, `What grew, ${kind}: the real path is opened`);
 
     open("history"); const c = change(n, { id: n, undoneAt: n, when: n, label: n, state: n });
     say({ type: "hi.list", items: [c] }); check(`History, ${kind}`, n);
@@ -517,6 +523,46 @@
     say({ type: "st.list", items: [{ ...task, careful: { evil: 1 }, canSwitch: "no" }], reading: false });
     flip(document.querySelector(".st-sw"), false); id("stApply").click(); await tickNow();
     ok(!/object/.test(id("mBody").textContent), "a broken warning isn't shown"); id("mNo").click();
+  });
+  await test("what grew in storage", async () => {
+    const lvl = (grew, more = {}) => ({ type: "sx.level", requested: "C:\\", path: "C:\\", size: "100 GB", bytes: 1, files: 1, partial: false, more: 0, app: null, entries: [], saved: true, grew, ...more });
+    open("storage"); say({ type: "sx.drives", drives: [] }); sxOpen("C:\\");
+    const card = () => document.querySelector(".sx-grew");
+    say(lvl({ state: "first" }));
+    ok(/first scan/.test(card().textContent), "the first scan says there's nothing to compare yet");
+    say(lvl({ state: "otherDrive", since: "Tue 1 Dec, 6:00 PM" }));
+    ok(/Can't tell/.test(card().textContent) && /different drive/.test(card().textContent), "another drive with the same letter is can't tell");
+    say(lvl({ state: "compared", since: "Tue 1 Dec, 6:00 PM", total: null, small: 3, smallText: "100 MB",
+      items: [{ path: "C:\\Games", name: "Games", kind: "grew", now: "14 GB", before: "10 GB", change: "4 GB" },
+              { path: "C:\\Racing", name: "Racing", kind: "moved", movedFrom: "C:\\Games\\Old Racer", now: "20 GB" },
+              { path: "C:\\Windows", name: "Windows", kind: "cantTell", now: "25 GB" },
+              { path: "C:\\Evil", name: "Evil", kind: "<img src=x>", now: "1 GB" }] }));
+    const t = card().textContent;
+    ok(/Tue 1 Dec, 6:00 PM/.test(t), "the date of the scan it compares with is shown");
+    ok(/grew by 4 GB/.test(t), "growth is shown with how much");
+    ok(/moved or renamed/.test(t) && /not growth/.test(t), "a moved folder isn't called growth");
+    ok(/Windows/.test(t) && /can't tell/.test(t), "a folder not measured fully is can't tell");
+    ok(/Can't tell how much the whole drive changed/.test(t), "a drive not measured fully has no total");
+    same(all(".sx-grew .sxg-row").length, 3, "an unknown kind isn't shown");
+    ok(/smaller than 100 MB are left out \(3 folders\)/.test(t), "small changes are left out and counted");
+    ok(!card().querySelector("button.danger, .sx-delete") && all(".sx-grew button").every(b => /Open|Delete saved/.test(b.textContent)), "it only shows: no delete button for folders");
+    say(lvl({ state: "compared", since: "x", total: { up: false, same: true, text: "1 MB" }, items: [], small: 0, smallText: "100 MB" }));
+    ok(/about the same/.test(card().textContent) && /No folder grew/.test(card().textContent), "nothing grew is said plainly");
+    say(lvl(null, { saved: false })); ok(!card() && !document.querySelector(".sx-forget"), "no card and no delete link when nothing is saved");
+    say(lvl("nonsense")); ok(!card(), "a broken answer shows nothing");
+    say(lvl({ state: "first" }));
+    document.querySelector(".sx-forget").click(); await tickNow();
+    ok(/Delete saved folder sizes/.test(id("mBody").closest(".modal, .box, body").textContent), "deleting asks first");
+    id("mYes").click(); await tickNow();
+    ok(last("sx.forget") !== undefined, "the delete is sent");
+    say({ type: "sx.forgot", ok: true });
+    ok(!card() && !document.querySelector(".sx-forget"), "after deleting, the card and the link go");
+    open("settings"); say(settings("x")); say({ ...settings("x"), storageSaved: true });
+    ok(!id("seForgetSizes").disabled, "Settings has a button to delete the saved sizes");
+    id("seForgetSizes").click(); await tickNow(); id("mYes").click(); await tickNow();
+    say({ type: "sx.forgot", ok: true });
+    ok(id("seForgetSizes").disabled && /Nothing saved/.test(id("seForgetSizes").textContent), "the button says nothing is saved after deleting");
+    say({ ...settings("x") }); ok(id("seForgetSizes").disabled, "an older answer shows nothing saved");
   });
   await test("menu by keyboard", async () => {
     const nav = document.querySelector('.nav[data-view="history"]'); nav.focus();

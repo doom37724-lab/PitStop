@@ -144,6 +144,15 @@
     sxOpen(small.name + "\\");
     await until(() => !sx.measuring && sx.level, 180000, "storage level");
     await shot("11f-storage-drive");
+    // "What grew?": the test's own data folder starts empty, so the first scan has nothing to compare; a second scan compares
+    if (!/first scan/.test(document.querySelector(".sx-grew")?.textContent || "")) throw new Error("What grew? didn't say first scan");
+    el("sxRefresh").click();
+    await until(() => !sx.measuring && sx.level && sx.level.grew && sx.level.grew.state === "compared", 180000, "second scan compared");
+    await shot("11f2-storage-what-grew");
+    log("what grew: " + document.querySelectorAll(".sx-grew .sxg-row").length + " folders listed after a second scan");
+    document.querySelector(".sx-forget").click();
+    await confirmYes("11f3-storage-forget-confirm");
+    await until(() => !document.querySelector(".sx-forget"), 10000, "saved sizes deleted");
     const firstFolder = document.querySelector(".sxrow.folder");
     if (firstFolder) { firstFolder.click(); await until(() => !sx.measuring && sx.level && sx.level.path !== small.name + "\\", 60000, "inside folder"); await sleep(200); await shot("11g-storage-folder"); }
     log("storage: " + small.name + " measured, " + sx.level.size);

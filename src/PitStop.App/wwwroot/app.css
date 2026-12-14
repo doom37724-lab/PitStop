@@ -333,3 +333,11 @@ details.keepers summary { cursor: pointer; font-size: 13px; }
 .ck-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .ck-actions .btn { white-space: normal; overflow-wrap: anywhere; max-width: 100%; text-align: left; }
 .ck-sum { overflow-wrap: anywhere; }
+
+/* Storage: What grew? */
+.sx-grew .card-h { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.sxg .sxg-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; }
+.sxg .sxg-row .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.sxg .sxg-row .meta { grid-column: 1; }
+.sxg .sxg-row .open { grid-column: 2; grid-row: 1 / span 2; }
+.sxg .sxg-moved .meta, .sxg .sxg-cantTell .meta { color: var(--muted, #888); }
