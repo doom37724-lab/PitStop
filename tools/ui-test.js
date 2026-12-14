@@ -80,6 +80,12 @@
     await until(() => document.querySelector(".st-sw"), 20000, "startup list");
     const sw = [...document.querySelectorAll(".st-sw")].find(s => s.dataset.id.startsWith("UserRun|PitStopTest-UI"));
     if (!sw) throw new Error("test startup entry not listed");
+    // the made-up entry wasn't in the known list the test prepared: it's marked New, and nothing was switched off
+    const newRows = [...document.querySelectorAll("#stBody .st-new")];
+    if (!sw.closest(".st-new")) throw new Error("test startup entry not marked New");
+    if (!sw.checked) throw new Error("the New entry was switched off by itself");
+    log("new at startup: " + newRows.length + " entry marked New");
+    await shot("06a-startup-new");
     sw.checked = false; sw.dispatchEvent(new Event("change"));
     await sleep(200);
     await shot("06-startup-pending");

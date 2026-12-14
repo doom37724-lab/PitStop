@@ -148,7 +148,8 @@
     document.querySelector(".gr-open").click(); check(`After-game report, ${kind}`, n);
     id("grDelete").click(); check(`After-game report delete confirm, ${kind}`, n); id("mNo").click();
 
-    open("startup"); say({ type: "st.list", items: [{ id: n, name: n, what: n, why: n, verdict: n, publisher: n, command: n, enabled: true, allUsers: true }] });
+    open("startup"); say({ type: "st.list", items: [{ id: n, name: n, what: n, why: n, verdict: n, publisher: n, command: n, enabled: true, allUsers: true }], newIds: [n] });
+    ok(document.querySelector("#stBody .chip.new"), `Startup, ${kind}: a new entry is marked New`);
     flip(document.querySelector(".st-sw"), false); check(`Startup, ${kind}`, n);
     id("stApply").click(); check(`Startup confirm, ${kind}`, n);
     id("mYes").click(); await tickNow(); same(last("st.set").ids, [n], `Startup, ${kind}: the exact entry is sent`);
@@ -440,6 +441,36 @@
     ok(id("seGame") && !id("seGame").checked, "Settings shows the switch as it is");
     flip(id("seGame"), true); await new Promise(r => setTimeout(r, 450));
     same(last("se.save")?.afterGameOn, true, "the switch is saved");
+  });
+  await test("new at startup", async () => {
+    const entry = (n, enabled = true) => ({ id: "UserRun|" + n, name: n, what: "x", why: "y", verdict: "Your choice", publisher: null, command: "C:\\Made up\\" + n + ".exe", enabled, allUsers: false });
+    const items = [entry("Old App"), entry("Example App"), entry("Off App", false)];
+    open("overview");
+    const loads = () => sent.filter(m => m.type === "st.load").length, before = loads();
+    say({ type: "goto", view: "startup" });
+    ok(id("v-startup").classList.contains("on"), "the note opens the Startup screen");
+    same(loads(), before + 1, "and reads the list again");
+    say({ type: "st.list", items, newIds: ["UserRun|Example App"] });
+    same(all("#stBody .nm").map(e => e.firstChild.textContent.trim()), ["Example App", "Old App", "Off App"], "new entries come first");
+    same(all("#stBody .chip.new").length, 1, "only the new one is marked New");
+    ok(/hasn't switched anything off/.test(id("stBody").textContent), "the screen says PitStop hasn't switched anything off");
+    ok(all("#stBody .st-sw").every(b => b.checked === items.find(i => i.id === b.dataset.id).enabled), "nothing is switched by the page");
+    open("overview"); say({ type: "goto", view: "startup" });
+    same(loads(), before + 2, "a second note reads the list again too");
+    say({ type: "st.list", items });
+    same(all("#stBody .chip.new").length, 0, "an older answer without newIds marks nothing");
+    ok(!/hasn't switched anything off/.test(id("stBody").textContent), "and has no new line");
+    say({ type: "st.list", items, newIds: "nonsense" });
+    same(all("#stBody .chip.new").length, 0, "a broken newIds marks nothing");
+    say({ type: "st.list", items, newIds: items.map(i => i.id) });
+    ok(/3 apps started with Windows/.test(id("stBody").textContent), "several new ones are counted");
+    open("settings"); say(settings("x"));   // the answer to the save above
+    say({ ...settings("x"), newStartupOn: false });
+    ok(id("seNewStartup") && !id("seNewStartup").checked, "Settings shows the New at startup switch as it is");
+    flip(id("seNewStartup"), true); await new Promise(r => setTimeout(r, 450));
+    same(last("se.save")?.newStartupOn, true, "the switch is saved");
+    say(settings("x")); say(settings("x"));
+    ok(id("seNewStartup").checked, "it's on when an older answer doesn't say");
   });
   await test("menu by keyboard", async () => {
     const nav = document.querySelector('.nav[data-view="history"]'); nav.focus();

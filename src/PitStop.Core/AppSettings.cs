@@ -22,6 +22,8 @@ public sealed record AppSettings
     public DateTime? LastWeeklyCheck { get; init; }
     /// <summary>After a game closes, note by the clock what probably held it back. Kept only on this PC; never during a game.</summary>
     public bool AfterGameReportOn { get; init; } = true;
+    /// <summary>When a program adds itself to startup, say so once by the clock. Never switches anything off. Known list kept only on this PC.</summary>
+    public bool NewStartupNoteOn { get; init; } = true;
 
     public HogLimits ToLimits() => new(CpuLimit, MemoryLimit, Minutes, CooldownMinutes);
 

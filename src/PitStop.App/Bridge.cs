@@ -65,6 +65,10 @@ sealed class Bridge
     internal GameReports GameReports { get; init; } = new(AppSettings.Folder);
     Func<IEnumerable<InstalledApp>?> CheckupApps => _apps.ListFromRegistryOnly;
     internal Action<string> OpenUri { get; init; } = uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
+    /// <summary>The startup entries PitStop already knows, kept next to the settings, only on this PC (the tests give a made-up folder).</summary>
+    internal StartupWatch StartupWatch { get; init; } = new(AppSettings.Folder) { IsOwn = IsPitStopsOwn };
+    /// <summary>Reads the startup list (the tests give made-up entries and never touch the registry).</summary>
+    internal Func<(List<StartupItem> items, List<string> kindsRead)>? ReadStartup { get; init; }
 
     /// <summary>history and apps are only given by the tests (made-up ones); PitStop itself uses the real ones.</summary>
     public Bridge(Func<AppSettings> getSettings, Func<Func<AppSettings, AppSettings>, AppSettings> updateSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi,
@@ -206,8 +210,11 @@ sealed class Bridge
 
             // ---------- startup ----------
             case "st.load":
-                Send("st.list", new { items = _startup.List() });
+            {
+                var items = LookAtStartupNow(seenOnScreen: true);
+                Send("st.list", new { items, newIds = NewStartupIds() });
                 break;
+            }
             case "st.set":
             {
                 var ids = Strings(m, "ids");
@@ -215,7 +222,7 @@ sealed class Bridge
                 OneAtATime(_changeGate, () =>
                 {
                     var (change, problems) = on ? _startup.TurnOn(ids) : _startup.TurnOff(ids);
-                    Send("st.done", new { change = ChangeView(change), problems, items = _startup.List() });
+                    Send("st.done", new { change = ChangeView(change), problems, items = StartupList().items, newIds = NewStartupIds() });
                 });
                 break;
             }
@@ -526,7 +533,8 @@ sealed class Bridge
             case "se.save":
             {
                 double Num(string n, double def, double min, double max) => m.TryGetProperty(n, out var v) && v.TryGetDouble(out var x) ? Math.Clamp(x, min, max) : def;
-                _updateSettings(s => s with
+                var was = _getSettings();
+                var now = _updateSettings(s => s with
                 {
                     WarningsOn = Bool(m, "warningsOn", s.WarningsOn),
                     CpuLimit = Num("cpuLimit", s.CpuLimit, 10, 100),
@@ -535,7 +543,10 @@ sealed class Bridge
                     DownloadsAgeDays = (int)Num("downloadsAgeDays", s.DownloadsAgeDays, 7, 3650),
                     WeeklyCheckOn = Bool(m, "weeklyCheckOn", s.WeeklyCheckOn),
                     AfterGameReportOn = Bool(m, "afterGameOn", s.AfterGameReportOn),
+                    NewStartupNoteOn = Bool(m, "newStartupOn", s.NewStartupNoteOn),
                 });
+                // turned on again: start over quietly, so what was added while it was off doesn't arrive as one big note
+                if (!was.NewStartupNoteOn && now.NewStartupNoteOn) StartupWatch.Forget();
                 // only touch Windows' startup list when the switch really changed (a slider move must not rewrite it)
                 if (m.TryGetProperty("startWithWindows", out var sw) && sw.ValueKind is JsonValueKind.True or JsonValueKind.False && sw.GetBoolean() != StartsWithWindows())
                     SetStartWithWindows(sw.GetBoolean());
@@ -566,11 +577,57 @@ sealed class Bridge
         {
             s.WarningsOn, s.CpuLimit, s.MemoryLimit, s.Minutes, s.DownloadsAgeDays, s.WeeklyCheckOn,
             afterGameOn = s.AfterGameReportOn,
+            newStartupOn = s.NewStartupNoteOn,
             lastWeeklyCheck = s.LastWeeklyCheck?.ToString("ddd d MMM"),
             startWithWindows = StartsWithWindows(),
             dataFolder = AppSettings.Folder,
             version = typeof(Bridge).Assembly.GetName().Version?.ToString(3),
         };
+    }
+
+    // ---------- new at startup ----------
+
+    (List<StartupItem> items, List<string> kindsRead) StartupList() => ReadStartup?.Invoke() ?? _startup.Read();
+
+    /// <summary>
+    /// Reads the startup list and compares it with the known one. Opening the Startup screen counts as seeing what's new there,
+    /// so a note waiting about those entries isn't shown afterwards. Only looks: nothing is switched off.
+    /// </summary>
+    List<StartupItem> LookAtStartupNow(bool seenOnScreen)
+    {
+        var (items, kinds) = StartupList();
+        if (!_getSettings().NewStartupNoteOn) return items;
+        try
+        {
+            StartupWatch.Check(items.Select(Startup.Seen), kinds);
+            if (seenOnScreen) StartupWatch.MarkTold(StartupWatch.Untold().Select(u => u.Id));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("the new-at-startup list", ex); }
+        return items;
+    }
+
+    /// <summary>
+    /// The look by the clock (from MainForm's loop, off the window's thread). The entries the owner hasn't been told about yet,
+    /// or null when the known list was busy (look again later). Never shows anything itself.
+    /// </summary>
+    public List<StartupSeen>? LookAtStartup()
+    {
+        var (items, kinds) = StartupList();
+        var check = StartupWatch.Check(items.Select(Startup.Seen), kinds);
+        return check.Busy ? null : StartupWatch.Untold();
+    }
+
+    string[] NewStartupIds() => _getSettings().NewStartupNoteOn ? [.. StartupWatch.NewIds()] : [];
+
+    /// <summary>PitStop's own "start with Windows" entry never counts as new (its value, or anything that starts PitStop itself).</summary>
+    static bool IsPitStopsOwn(StartupSeen s) =>
+        (s.Kind == nameof(StartupSource.UserRun) && string.Equals(s.ValueName, "PitStop", StringComparison.OrdinalIgnoreCase))
+        || (Environment.ProcessPath is { } me && s.Path is { } p && SamePath(p, me));
+
+    static bool SamePath(string a, string b)
+    {
+        try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
 
     // ---------- PitStop's own "start with Windows" entry (by the clock) ----------

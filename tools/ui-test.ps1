@@ -1,6 +1,6 @@
 # Click-through test of every PitStop screen, using ONLY test items it makes itself:
 #  - a dummy app that uses 600 MB (for game mode to suggest and close),
-#  - a made-up startup entry "PitStopTest-UI" (switched off, then back on),
+#  - a made-up startup entry "PitStopTest-UI" (marked New, switched off, then back on),
 #  - a made-up app "PitStop Test App" (installed into the test folder, then removed with one-click Uninstall),
 #  - three made-up "old" files in %TEMP%\PitStopUITest (recycled, then restored).
 # Uses its own data folder, so your real PitStop history and settings are not touched.
@@ -56,6 +56,20 @@ $reports = @{ Version = 1; Reports = @(
   @{ Id = "uitest2"; Game = "Another <Made Up> Game"; Started = "2026-12-12T18:00:00"; Ended = "2026-12-12T18:15:00"; Minutes = 15; Answer = "nothing"
      Headline = "Nothing stood out."; Explain = "Made-up report."; Numbers = @("Played: 15 minutes with the game in front"); Unsure = @("Made-up unsure line.") }) }
 $reports | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$work\data\game-reports.json"
+
+# a "known" startup list in the test data folder holding every entry already there except the made-up one, so the
+# Startup screen marks only "PitStopTest-UI" as New (names only; the folder is deleted at the end)
+$known = @()
+foreach ($r in @(@("UserRun", $run), @("MachineRun", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run"), @("MachineRun32", "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"))) {
+  $k = Get-Item $r[1] -ErrorAction SilentlyContinue
+  if ($k) { foreach ($n in $k.GetValueNames()) { if ($n -ne "PitStopTest-UI") { $known += @{ Id = "$($r[0])|$n"; Kind = $r[0]; ValueName = $n; Name = $n; FirstSeen = "2026-01-01T00:00:00Z"; Told = $true; Known = $true } } } }
+}
+foreach ($f in @(@("UserFolder", [Environment]::GetFolderPath("Startup")), @("CommonFolder", [Environment]::GetFolderPath("CommonStartup")))) {
+  Get-ChildItem $f[1] -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "desktop.ini" } | ForEach-Object {
+    $known += @{ Id = "$($f[0])|$($_.Name)"; Kind = $f[0]; ValueName = $_.Name; Name = $_.Name; FirstSeen = "2026-01-01T00:00:00Z"; Told = $true; Known = $true } }
+}
+@{ Version = 1; Kinds = @("UserRun", "MachineRun", "MachineRun32", "UserFolder", "CommonFolder"); Entries = [object[]]$known } |
+  ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$work\data\startup-known.json"
 
 $env:PITSTOP_DATA_DIR = "$work\data"; $env:PITSTOP_SHOTS = $shots; $env:PITSTOP_TEST_JS = Join-Path $PSScriptRoot "ui-test.js"
 $p = Start-Process $exe -PassThru

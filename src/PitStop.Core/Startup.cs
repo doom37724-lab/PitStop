@@ -46,32 +46,54 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         return b;
     }
 
-    public List<StartupItem> List()
+    public List<StartupItem> List() => Read().items;
+
+    /// <summary>
+    /// The list, plus which places could be read completely. A place that can't be read (no permission, a broken folder) is
+    /// left out instead of stopping the whole list, and the "New at startup" note never calls its entries gone.
+    /// </summary>
+    public (List<StartupItem> items, List<string> kindsRead) Read()
     {
         var items = new List<StartupItem>();
-        void FromRun(RegistryKey hive, string key, StartupSource src)
+        var kinds = new List<string>();
+        void Place(StartupSource src, Action<List<StartupItem>> read)
+        {
+            var found = new List<StartupItem>();
+            try { read(found); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return; }
+            items.AddRange(found);
+            kinds.Add(src.ToString());
+        }
+        void FromRun(RegistryKey hive, string key, StartupSource src) => Place(src, found =>
         {
             using var k = hive.OpenSubKey(key);
             if (k is null) return;
             foreach (var name in k.GetValueNames())
-                if (k.GetValue(name) is string cmd && !string.IsNullOrWhiteSpace(cmd)) items.Add(Make(src, name, cmd, ExeFromCommand(cmd)));
-        }
-        void FromFolder(string folder, StartupSource src)
+                if (k.GetValue(name) is string cmd && !string.IsNullOrWhiteSpace(cmd)) found.Add(Make(src, name, cmd, ExeFromCommand(cmd)));
+        });
+        void FromFolder(string folder, StartupSource src) => Place(src, found =>
         {
             if (!Directory.Exists(folder)) return;
             foreach (var f in Directory.GetFiles(folder))
             {
                 if (Path.GetFileName(f).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
                 var target = Path.GetExtension(f).Equals(".lnk", StringComparison.OrdinalIgnoreCase) ? ShortcutTarget(f) : f;
-                items.Add(Make(src, Path.GetFileName(f), target ?? f, target));
+                found.Add(Make(src, Path.GetFileName(f), target ?? f, target));
             }
-        }
+        });
         FromRun(Registry.CurrentUser, RunKey, StartupSource.UserRun);
         FromRun(Registry.LocalMachine, RunKey, StartupSource.MachineRun);
         FromRun(Registry.LocalMachine, Run32Key, StartupSource.MachineRun32);
         FromFolder(Environment.GetFolderPath(Environment.SpecialFolder.Startup), StartupSource.UserFolder);
         FromFolder(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), StartupSource.CommonFolder);
-        return items.OrderBy(i => !i.Enabled).ThenBy(i => Order(i.Verdict)).ThenBy(i => i.Name).ToList();
+        return (items.OrderBy(i => !i.Enabled).ThenBy(i => Order(i.Verdict)).ThenBy(i => i.Name).ToList(), kinds);
+    }
+
+    /// <summary>An entry as the "New at startup" watch sees it: where it is and its name there, never its on/off switch.</summary>
+    public static StartupSeen Seen(StartupItem i)
+    {
+        int bar = i.Id.IndexOf('|');
+        return new(i.Id, bar > 0 ? i.Id[..bar] : i.Id, bar > 0 ? i.Id[(bar + 1)..] : i.Id, i.Name, i.FilePath);
     }
 
     static int Order(string verdict) => verdict switch { "Not needed" => 0, "Your choice" => 1, "Not sure" => 2, _ => 3 };

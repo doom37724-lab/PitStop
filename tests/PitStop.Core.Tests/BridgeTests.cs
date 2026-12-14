@@ -25,6 +25,8 @@ public class BridgeTests : IDisposable
     bool _shellChanged;
     AppSettings _settings = new();
     CleanupFolders _folders;
+    List<StartupItem> _startupItems = [];
+    List<string> _startupKinds = ["UserRun", "MachineRun", "MachineRun32", "UserFolder", "CommonFolder"];
     Func<ProcessStartInfo, Process?> _start = _ => throw new InvalidOperationException("nothing should have been started");
 
     public BridgeTests()
@@ -39,7 +41,8 @@ public class BridgeTests : IDisposable
             })
         { FoldersToScan = _ => _folders, ToClipboard = _copied.Add, ShellChanged = () => _shellChanged, StartAdmin = psi => { _adminAsked.Add(psi); return null; },
           CheckupReader = new MadeUpPc(), OpenUri = u => { lock (_opened) _opened.Add(u); }, CheckupTimeLimit = TimeSpan.FromSeconds(10),
-          GameReports = new(Path.Combine(_dir, "reports")) };
+          GameReports = new(Path.Combine(_dir, "reports")),
+          StartupWatch = new(Path.Combine(_dir, "startup")), ReadStartup = () => (_startupItems.ToList(), _startupKinds.ToList()) };
     }
 
     public void Dispose()
@@ -118,6 +121,48 @@ public class BridgeTests : IDisposable
         Ask(new { type = "se.save", warningsOn = true, cpuLimit = 70, memoryLimit = 40, minutes = 3, weeklyCheckOn = true, afterGameOn = false }, "se.state");
         Assert.False(_settings.AfterGameReportOn);
         Assert.False(Ask(new { type = "gr.list" }, "gr.list").GetProperty("on").GetBoolean());
+    }
+
+    // ---------- new at startup (made-up entries only; the real startup list is never read or changed) ----------
+
+    static StartupItem MadeUpEntry(string name, bool on = true) =>
+        new($"UserRun|{name}", name, $@"""C:\Made Up\{name}.exe""", "Your account (Run)", on, false, null, "x", "Your choice", "y", $@"C:\Made Up\{name}.exe");
+
+    [Fact]
+    public void New_at_startup_marks_new_entries_and_never_switches_anything()
+    {
+        _startupItems = [MadeUpEntry("Old App")];
+        Assert.Empty(Ask(new { type = "st.load" }, "st.list").GetProperty("newIds").EnumerateArray());   // first look: all known
+
+        _startupItems = [MadeUpEntry("Old App"), MadeUpEntry("Example App")];
+        var untold = _bridge.LookAtStartup();                                     // the look by the clock
+        Assert.Equal("Example App", Assert.Single(untold!).Name);
+        var list = Ask(new { type = "st.load" }, "st.list");
+        Assert.Equal(["UserRun|Example App"], list.GetProperty("newIds").EnumerateArray().Select(e => e.GetString()));
+        Assert.All(list.GetProperty("items").EnumerateArray(), i => Assert.True(i.GetProperty("enabled").GetBoolean()));
+        Assert.Empty(_bridge.StartupWatch.Untold());                              // seen on the Startup screen: no note afterwards
+        Assert.Empty(_bridge.LookAtStartup()!);
+
+        // switched off in Settings: no marks, and turning it back on starts over quietly
+        Ask(new { type = "se.save", newStartupOn = false }, "se.state");
+        Assert.False(_settings.NewStartupNoteOn);
+        Assert.Empty(Ask(new { type = "st.load" }, "st.list").GetProperty("newIds").EnumerateArray());
+        _startupItems = [MadeUpEntry("Old App"), MadeUpEntry("Example App"), MadeUpEntry("Added While Off")];
+        var on = Ask(new { type = "se.save", newStartupOn = true }, "se.state");
+        Assert.True(on.GetProperty("newStartupOn").GetBoolean());
+        Assert.Empty(Ask(new { type = "st.load" }, "st.list").GetProperty("newIds").EnumerateArray());
+        Assert.Empty(_bridge.LookAtStartup()!);
+    }
+
+    [Fact]
+    public void A_place_that_could_not_be_read_is_left_out_quietly()
+    {
+        _startupItems = [MadeUpEntry("Old App")];
+        Ask(new { type = "st.load" }, "st.list");
+        _startupItems = []; _startupKinds = [];                                   // nothing could be read this time
+        Assert.Empty(_bridge.LookAtStartup()!);
+        _startupItems = [MadeUpEntry("Old App")]; _startupKinds = ["UserRun"];
+        Assert.Empty(_bridge.LookAtStartup()!);                                   // it was never called gone, so it isn't new now
     }
 
     // ---------- history and uninstalling ----------

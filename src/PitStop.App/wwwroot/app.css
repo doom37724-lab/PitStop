@@ -147,6 +147,8 @@ h2 { font-size: 15px; font-weight: 600; }
 .chip.good { background: rgba(69, 212, 131, .12); color: #5fdc98; }
 .chip.choice { background: rgba(255, 193, 77, .12); color: var(--warn); }
 .chip.keep { background: #232934; color: #aab2c0; }
+.chip.new { background: rgba(94, 160, 255, .14); color: #8ab8ff; }
+.st-newnote p { margin: 0; }
 .chip.hot { background: rgba(255, 79, 79, .13); color: #ff7b7b; }
 .chip.accent { background: var(--accent-soft); color: var(--accent); }
 .warnline { color: var(--warn); font-size: 12px; margin-top: 3px; }

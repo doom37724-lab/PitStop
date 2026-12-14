@@ -162,21 +162,26 @@ function renderGame() {
 }
 
 // ================= STARTUP =================
-let st = { items: [], pending: {} };
+let st = { items: [], pending: {}, newIds: [] };
+const isNew = i => Array.isArray(st.newIds) && st.newIds.includes(i.id);
 const VERDICT_CLASS = { __proto__: null, "Not needed": "good", "Your choice": "choice", "Keep on": "keep", "Not sure": "" };
 function renderStartup() {
   const body = $("stBody");
   if (!st.items.length) { body.innerHTML = `<div class="card"><p class="empty">No startup apps found.</p></div>`; return; }
-  const on = st.items.filter(i => i.enabled), off = st.items.filter(i => !i.enabled);
+  // entries that started with Windows only lately come first, marked New (PitStop never switches them off itself)
+  const newFirst = list => [...list.filter(isNew), ...list.filter(i => !isNew(i))];
+  const on = newFirst(st.items.filter(i => i.enabled)), off = newFirst(st.items.filter(i => !i.enabled));
+  const fresh = st.items.filter(isNew).length;
   const row = i => {
     const want = st.pending[i.id] ?? i.enabled;
-    return `<li class="row norow-check ${want ? "" : "offrow"}">
-      <div><div class="nm">${h(i.name)} <span class="chip ${VERDICT_CLASS[i.verdict] ?? ""}">${h(i.verdict)}</span>${i.allUsers ? ` <span class="chip">Everyone on this PC · needs admin</span>` : ""}</div>
+    return `<li class="row norow-check ${want ? "" : "offrow"}${isNew(i) ? " st-new" : ""}">
+      <div><div class="nm">${h(i.name)} ${isNew(i) ? `<span class="chip new" title="It started with Windows in the last 7 days">New</span> ` : ""}<span class="chip ${VERDICT_CLASS[i.verdict] ?? ""}">${h(i.verdict)}</span>${i.allUsers ? ` <span class="chip">Everyone on this PC · needs admin</span>` : ""}</div>
         <div class="meta">${h(i.what)}. ${h(i.why)}</div>
         <div class="pathline" title="${h(i.command)}">${h(i.publisher ? i.publisher + " · " : "")}${h(i.command)}</div></div>
       <div class="side-r"><input type="checkbox" class="switch st-sw ${st.pending[i.id] !== undefined ? "changed" : ""}" data-id="${attr(i.id)}" ${want ? "checked" : ""} title="${want ? "Starts with Windows" : "Switched off"}"></div></li>`;
   };
-  body.innerHTML = `<div class="card"><div class="card-h"><h2>Starts with Windows <span class="muted small">(${on.length})</span></h2></div><ul class="rows">${on.map(row).join("")}</ul></div>
+  body.innerHTML = `${fresh ? `<div class="card st-newnote"><p>${fresh === 1 ? "1 app" : `${fresh} apps`} started with Windows in the last week, marked New. PitStop hasn't switched anything off: look at ${fresh === 1 ? "it" : "them"} and decide.</p></div>` : ""}
+    <div class="card"><div class="card-h"><h2>Starts with Windows <span class="muted small">(${on.length})</span></h2></div><ul class="rows">${on.map(row).join("")}</ul></div>
     ${off.length ? `<div class="card"><div class="card-h"><h2>Switched off <span class="muted small">(${off.length})</span></h2></div><ul class="rows">${off.map(row).join("")}</ul></div>` : ""}
     <div class="bar-actions"><span class="what" id="stWhat"></span><button class="btn ghost" id="stReset">Clear</button><button class="btn" id="stApply"></button></div>`;
   body.querySelectorAll(".st-sw").forEach(sw => sw.onchange = () => {
@@ -557,6 +562,7 @@ function renderSettings(s) {
   <div class="card">
     <div class="setrow"><div><b>Weekly cleanup check</b><div class="meta">Once a week, when your PC is idle and no game is full-screen, PitStop looks for files to clean and tells you if 2 GB or more could be freed. It never removes anything by itself.${s.lastWeeklyCheck ? ` Last check: ${h(s.lastWeeklyCheck)}.` : ""}</div></div><input type="checkbox" class="switch" id="seWeekly" ${s.weeklyCheckOn ? "checked" : ""}></div>
     <div class="setrow"><div><b>After-game report</b><div class="meta">When a game you played for 10 minutes or more closes, PitStop notes by the clock what probably held it back, like the processor or the graphics card. Never while you play, and never more than once per game. Reports stay on this PC.</div></div><input type="checkbox" class="switch" id="seGame" ${s.afterGameOn !== false ? "checked" : ""}></div>
+    <div class="setrow"><div><b>New at startup note</b><div class="meta">When a program adds itself to the apps that start with Windows, PitStop tells you once by the clock. It never switches anything off by itself. The list it compares with stays on this PC.</div></div><input type="checkbox" class="switch" id="seNewStartup" ${s.newStartupOn !== false ? "checked" : ""}></div>
     <div class="setrow"><div><b>Start PitStop with Windows</b><div class="meta">Starts quietly by the clock (about 25 MB of memory) so warnings work from the moment you sign in.</div></div><input type="checkbox" class="switch" id="seStart" ${s.startWithWindows ? "checked" : ""}></div>
   </div>
   <div class="card">
@@ -567,13 +573,14 @@ function renderSettings(s) {
   out();
   const save = (now = false) => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked, afterGameOn: $("seGame").checked })), now ? 0 : 400);
+    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked, afterGameOn: $("seGame").checked, newStartupOn: $("seNewStartup").checked })), now ? 0 : 400);
   };
   ["seCpu", "seMem", "seMin"].forEach(id => $(id).oninput = () => { out(); save(); });
   $("seWarn").onchange = () => save(true);
   $("seStart").onchange = () => save(true);
   $("seWeekly").onchange = () => save(true);
   $("seGame").onchange = () => save(true);
+  $("seNewStartup").onchange = () => save(true);
   $("seReport").onclick = () => { reportWait(true); host("rp.load"); };
 }
 
@@ -639,9 +646,9 @@ window.PitStopScreens = {
       case "gm.state": gm.apps = m.apps; gm.active = m.active; gm.force = m.force; renderGame(); break;
       case "gm.done": gm.outcomes = m.outcomes; gm.active = m.active; gm.apps = []; renderGame(); if (!m.active) host("gm.load"); break;
       case "gm.stopped": toast(m.note, !m.ok); gm.outcomes = null; gm.active = null; host("gm.load"); break;
-      case "st.list": st.items = m.items; st.pending = {}; renderStartup(); break;
+      case "st.list": st.items = m.items; st.newIds = Array.isArray(m.newIds) ? m.newIds : []; st.pending = {}; renderStartup(); break;
       case "st.done":
-        st.items = m.items; st.problems.push(...m.problems);
+        st.items = m.items; if (Array.isArray(m.newIds)) st.newIds = m.newIds; st.problems.push(...m.problems);
         if (st.queue.length) { host("st.set", st.queue.shift()); break; }
         renderStartup(); toast(st.problems.length ? st.problems.join(" ") : "Done. You can undo this in History.", st.problems.length > 0); break;
       case "cl.progress": cl.pct = m.pct; cl.step = m.text; if (cl.tab === "files") updateRing(); break;
@@ -676,7 +683,10 @@ window.PitStopScreens = {
         break;
       }
       case "ov.drives": window.PitStopDrives?.(m.drives); sx.drives = m.drives; break;
-      case "goto": if (m.view === "game" && typeof m.report === "string") gm.open = m.report; show(m.view); break;
+      case "goto":
+        if (m.view === "game" && typeof m.report === "string") gm.open = m.report;
+        if (m.view === "startup") loaded.startup = false;   // the note is about new entries: read the list again
+        show(m.view); break;
       case "gr.list": {
         gm.reports = Array.isArray(m.reports) ? m.reports : []; gm.reportsOn = m.on !== false;
         renderReports();

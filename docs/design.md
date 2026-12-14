@@ -222,3 +222,28 @@ It never says "the processor was fine" from the total alone: when PitStop couldn
 **Where it's kept.** `game-reports.json` next to the settings, only on this PC, at most 10 reports, newest first. A damaged or oversized file reads as empty. Game names are cut to 64 letters, and hidden or control characters are taken out; the page shows every text as plain text.
 
 **Limits that stay.** It can't see frames per second, stutter or frame times, so it says "probably". It can't tell a frame limit from a game that's simply light. A game run from somewhere other than a games folder isn't followed. A game in a window that doesn't cover the screen isn't followed, and neither is a maximized window with a title bar (so a browser on a PC whose taskbar hides itself doesn't count). Readings of the graphics card are Windows' own; on some cards and drivers they're missing, and then the answer is "can't tell" or says it isn't sure.
+
+# Job 4: the "New at startup" note (builder's calls, for the owner to check)
+What it is: when a program adds itself to the apps that start with Windows, a note by the clock says so once, like "Example App now starts with Windows". Clicking it opens the Startup screen with that entry marked New. PitStop never switches anything off by itself; the owner decides, as before.
+
+**Where it looks.** The same places the Startup screen reads: the Run lists for your account and for everyone (64-bit and 32-bit), and the two Startup folders. Store apps and scheduled tasks are job 5. A place that can't be read this time (no permission, a locked folder) is left out of that look, and its entries are never called gone because of it.
+
+**What counts as the same entry.** An entry is where it is plus its name there (the Run value's name, or the file name in the Startup folder). Its command, path, version and on/off switch are not part of it. So:
+- An update that changes the path or version (`C:\App\1.2\app.exe` becoming `C:\App\1.3\app.exe`) isn't new.
+- Switching an entry off or on, by PitStop or by Task Manager, and Undo in History, aren't new: the switch lives in a separate place Windows keeps, and the name and place stay the same.
+- Moving between your account's list and everyone's list (or between the two Startup folders) with the same name isn't new either. Some installers do that when they're updated.
+- PitStop's own entry never counts.
+
+**Removed and added again.** Quiet if it comes back within 30 days; after 30 days away it's forgotten and counts as new again. Why: installers often remove the entry while they update and put it back, and some tools switch an entry off by removing it and on by adding it back. A note each time would be noise about something the owner already knew. The cost: an app the owner removed that sneaks back within a month isn't told. It still shows on the Startup screen as usual.
+
+**First time and starting over.** The first look (and the first look after the switch in Settings is turned back on) only learns what's there: everything already there is known and nothing is told. A damaged or oversized known list is the same: PitStop starts over quietly rather than telling about every entry at once. A busy list (another PitStop has it open) is left alone and read again a few minutes later; it's never overwritten.
+
+**One note for several.** Everything new since the last look goes in one note ("3 apps now start with Windows" with the first two names). If PitStop was closed, the next look after it starts compares with the kept list, so what was added meanwhile is told then. A new entry that's gone again before the note shows isn't told. Opening the Startup screen counts as seeing what's new there, so a waiting note about those entries is dropped. Entries stay marked New on the Startup screen for 7 days.
+
+**When it looks, and the cost.** 2 minutes after PitStop starts (so it doesn't add to the busy sign-in time), then every 30 minutes, and when the Startup screen is opened. It never looks while a game or anything full-screen is in front. One look reads about 5 registry keys and 2 folders, the same quick read the Startup screen does, plus reading and writing one small file: a few milliseconds every 30 minutes, nothing in between. A Windows change signal (watching the registry keys) was considered and not used: it would keep five watches open all the time and wake PitStop for every unrelated write to those keys (each switch flip, every app's own update), for a gain of telling a few minutes sooner.
+
+**The notes by the clock, one at a time.** Windows shows one note at a time and a new one replaces the one showing, and a click only says "the note was clicked". So all of PitStop's notes (too-much-use warnings, the weekly check, the after-game report, New at startup) now wait their turn in one queue: one shows, then the next after it closes (plus 2 seconds). Too-much-use warnings go first and don't wait for a game to end, because they're about now; the rest wait while a game or anything full-screen is in front. A click opens the screen of the note that was clicked. Two waiting notes of the same kind become one (each kind already counts what's waiting).
+
+**Where it's kept.** `startup-known.json` next to the settings, only on this PC: each entry's place, its name there, the name shown, when it was first seen and whether the owner was told. No commands or paths. At most 1,000 entries and 512 KB. Names are plain text, cut to 80 letters, with control and hidden characters taken out.
+
+**Settings.** "New at startup note", on by default. Off means no looks and no New marks. Turning it back on starts over quietly, so what was added while it was off doesn't arrive as one big note.
