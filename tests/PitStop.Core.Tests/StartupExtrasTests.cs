@@ -79,7 +79,7 @@ public sealed class StartupExtrasTests : IDisposable
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Runs Elsewhere"] = Task(@"\Microsoft\Windows\Made Up\Runs Elsewhere", exe: @"C:\Windows\system32\cmd.exe", author: "Microsoft") with { Arguments = @"/c ""C:\Made Up\AppData\x.cmd""" };
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Runs Env"] = Task(@"\Microsoft\Windows\Made Up\Runs Env", exe: @"C:\Windows\system32\wscript.exe", author: "Microsoft") with { Arguments = "%APPDATA%\\x.vbs" };
         // a program that runs whatever it's told (rundll32, PowerShell…) given more than switches: shown, even with Windows' own files
-        _fake.Tasks[@"\Microsoft\Windows\Made Up\Own Args"] = Task(@"\Microsoft\Windows\Made Up\Own Args", exe: @"C:\Windows\system32\rundll32.exe", author: "Microsoft") with { Arguments = @"C:\Windows\system32\x.dll,Run" };
+        _fake.Tasks[@"\Microsoft\Windows\Made Up\Own Args"] = Task(@"\Microsoft\Windows\Made Up\Own Args", exe: @"C:\Windows\system32\rundll32.exe", author: "Microsoft") with { Arguments = @"C:\Windows\system32\x.dll,Run more" };
         _fake.Tasks[@"\Microsoft\Windows\Made Up\Encoded"] = Task(@"\Microsoft\Windows\Made Up\Encoded", exe: @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", author: "Microsoft Corporation") with { Arguments = "-w hidden -enc ZQBjAGgAbwA=" };
         // any %name% but %windir% and %SystemRoot% points elsewhere; a folder anyone can write to inside Windows isn't Windows' own
         _fake.Tasks[@"\Microsoft\Windows\Made Up\All Users"] = Task(@"\Microsoft\Windows\Made Up\All Users", exe: @"C:\Windows\system32\svchost.exe", author: "Microsoft") with { Arguments = @"-k ""%ALLUSERSPROFILE%\e.dll""" };
@@ -186,6 +186,7 @@ public sealed class StartupExtrasTests : IDisposable
         Assert.Equal(2, problems.Count);
         Assert.All(problems, p => Assert.Contains("changed since PitStop read the list", p));
         Assert.Equal(0, _fake.Writes);
+        Assert.False(_history.Items.Any());   // nothing happened, so History has nothing to say
         // gone in the meantime
         _startup.ReadAll();
         _fake.Tasks.Remove(@"\Made Up Updater");
@@ -309,5 +310,45 @@ public sealed class StartupExtrasTests : IDisposable
         Assert.Equal("MadeUp.Chat", tasks[1].name);   // no usable name: the package's own
         Assert.Null(tasks[1].exe);                     // a path that climbs out of the app's folder is dropped
         Assert.ThrowsAny<System.Xml.XmlException>(() => StoreManifest.StartupTasks("<!DOCTYPE x [<!ENTITY a SYSTEM \"file:///c:/x\">]><x>&a;</x>"));
+    }
+
+    [Theory]
+    [InlineData(@"C:\WINDOWS\system32\oobe\Made.dll", null, true)]
+    [InlineData(@"%SystemRoot%\system32\Made.dll", null, true)]
+    [InlineData(@"C:\Made Up\evil.dll", "Microsoft Corporation", false)]        // the file decides, not what the task says about itself
+    [InlineData(@"C:\Windows\System32\..\Temp\evil.dll", null, false)]
+    [InlineData("", null, false)]                                                // can't tell: shown
+    [InlineData("", "Microsoft Corporation", true)]
+    [InlineData("?", "Microsoft Corporation", false)]                            // this account has its own version of the handler
+    public void A_handler_task_is_windows_own_when_its_file_is(string file, string? author, bool own)
+    {
+        var t = new RawTask(@"\Microsoft\Windows\Made Up\H", "H", true, true, false, author, null, null, true, null, false, false, true, "<x/>") { HandlerFiles = [file] };
+        Assert.Equal(own, StartupExtras.IsWindowsOwn(t, @"C:\Windows", @"C:\Program Files"));
+        Assert.False(StartupExtras.IsWindowsOwn(t with { Path = @"\Made Up\H" }, @"C:\Windows", @"C:\Program Files"));
+    }
+
+    [Theory]
+    [InlineData(@"%systemroot%\system32\cmd.exe", @"/d /c %systemroot%\system32\hpatchmonTask.cmd", true)]
+    [InlineData(@"%windir%\system32\rundll32.exe", @"%windir%\system32\AppxDeploymentClient.dll,AppxPreStageClean", true)]
+    [InlineData(@"%windir%\system32\cmd.exe", @"/c %windir%\system32\x.cmd & other.exe", false)]
+    [InlineData(@"%windir%\system32\cmd.exe", @"/c %windir%\system32\sub\x.cmd", false)]
+    [InlineData(@"%windir%\system32\cmd.exe", @"/c x.cmd", false)]
+    [InlineData(@"%windir%\system32\rundll32.exe", @"C:\Made Up\x.dll,Run", false)]
+    [InlineData(@"%windir%\system32\sc.exe", "start MadeUpService", false)]
+    [InlineData("schtasks", @"/run /tn \Vendor\Agent", false)]
+    [InlineData(@"%windir%\system32\spool\drivers\color\x.exe", null, false)]
+    [InlineData(@"%windir%\system32\Tasks\x.exe", null, false)]
+    public void Windows_own_command_lines_are_told_from_lookalikes(string exe, string? args, bool own) =>
+        Assert.Equal(own, StartupExtras.IsWindowsOwn(Task(@"\Microsoft\Windows\Made Up\C", exe: exe, author: null) with { Arguments = args }, @"C:\WINDOWS", @"C:\Program Files"));
+
+    [Fact]
+    public void Names_that_say_nothing_are_replaced_by_the_entrys_own_name()
+    {
+        Assert.True(StartupExtras.IsInterpreter(@"C:\Made Up\.venv\Scripts\pythonw.exe"));
+        Assert.False(StartupExtras.IsInterpreter(@"C:\Made Up\helper.exe"));
+        Assert.True(StartupExtras.NotFilledIn("TODO: <File description>"));
+        Assert.True(StartupExtras.NotFilledIn("<Company name>"));
+        Assert.False(StartupExtras.NotFilledIn("Todoist"[4..]));
+        Assert.False(StartupExtras.NotFilledIn(null));
     }
 }

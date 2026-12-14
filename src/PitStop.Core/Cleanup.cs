@@ -316,7 +316,7 @@ public sealed class Cleanup(History history) : IUndoer
     const FileAttributes Offline = FileAttributes.Offline, RecallOnOpen = (FileAttributes)0x40000, RecallOnData = (FileAttributes)0x400000,
         Pinned = (FileAttributes)0x80000, Unpinned = (FileAttributes)0x100000;
 
-    static bool IsCloudOnly(FileInfo f) => (f.Attributes & (Offline | RecallOnOpen | RecallOnData)) != 0;
+    internal static bool IsCloudOnly(FileInfo f) => (f.Attributes & (Offline | RecallOnOpen | RecallOnData)) != 0;
 
     static readonly string[] CloudRoots = new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" }
         .Select(Environment.GetEnvironmentVariable).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!.TrimEnd('\\') + "\\").ToArray();

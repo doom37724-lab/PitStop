@@ -279,6 +279,65 @@ public sealed class StartupWatchTests : IDisposable
         Assert.DoesNotContain("AppData", text);
         Assert.DoesNotContain(".exe", text);
     }
+
+    // ---------- on and off ----------
+
+    [Fact]
+    public void An_entry_that_is_off_is_quiet_and_told_when_it_is_switched_on()
+    {
+        var w = Watch();
+        w.Check(Usual, AllKinds);
+        var off = E("Made Up Store App") with { On = false };
+        Assert.Empty(w.Check([.. Usual, off], AllKinds).New);
+        Assert.Empty(w.Untold());
+        Assert.Equal("Made Up Store App", Assert.Single(w.Check([.. Usual, off with { On = true }], AllKinds).New).Name);
+        Assert.True(w.MarkTold([off.Id]));
+        // off and on again later: never again
+        w.Check([.. Usual, off], AllKinds);
+        Assert.Empty(w.Check([.. Usual, off with { On = true }], AllKinds).New);
+        Assert.Empty(w.Untold());
+    }
+
+    [Fact]
+    public void Off_at_the_first_look_is_told_when_switched_on_but_not_when_the_owner_did_it_in_pitstop()
+    {
+        var w = Watch();
+        StartupSeen a = E("Made Up A") with { On = false }, b = E("Made Up B") with { On = false };
+        w.Check([a, b], AllKinds);
+        w.SwitchedOnByOwner([a.Id]);
+        Assert.Equal("Made Up B", Assert.Single(w.Check([a with { On = true }, b with { On = true }], AllKinds).New).Name);
+    }
+
+    [Fact]
+    public void Switched_off_again_before_the_note_showed_is_not_told()
+    {
+        var w = Watch();
+        w.Check(Usual, AllKinds);
+        var n = E("Made Up New");
+        w.Check([.. Usual, n], AllKinds);
+        w.Check([.. Usual, n with { On = false }], AllKinds);
+        Assert.Empty(w.Untold());
+    }
+
+    [Fact]
+    public void An_updater_with_a_new_number_in_its_name_is_not_new()
+    {
+        string[] kinds = [.. AllKinds, "Task"];
+        static StartupSeen T(string path) => new("Task|" + path, "Task", path, path.Split('\\')[^1]);
+        var old = T(@"\MadeUp\UpdaterTaskUser159.0.8140.0{A8A56E49-0000-0000-0000-000000000001}");
+        var opera = T(@"\Made Up Browser scheduled Autoupdate 1793561610");
+        var w = Watch();
+        w.Check([old, opera], kinds);
+        // both versions side by side for a while, then only the new one
+        var next = T(@"\MadeUp\UpdaterTaskUser160.0.8193.0{895AB86E-0000-0000-0000-000000000002}");
+        Assert.Empty(w.Check([old, next, T(@"\Made Up Browser scheduled Autoupdate 1794163783")], kinds).New);
+        Assert.Empty(w.Check([next], kinds).New);
+        // another task, or the same name in another folder, is new
+        Assert.Equal(2, w.Check([next, T(@"\MadeUp\OtherTask160.0.8193.0"), T(@"\Elsewhere\UpdaterTaskUser160.0.8193.0{895AB86E-0000-0000-0000-000000000002}")], kinds).New.Count);
+        // names that are little more than a number are only compared whole
+        Assert.Null(StartupWatch.Stem("1234567"));
+        Assert.Null(StartupWatch.Stem("Made Up App 2"));
+    }
 }
 
 /// <summary>The notes by the clock come one at a time and none pushes another away (made-up notes, no real tray icon).</summary>

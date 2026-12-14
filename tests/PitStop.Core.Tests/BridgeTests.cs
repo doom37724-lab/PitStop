@@ -215,6 +215,7 @@ public class BridgeTests : IDisposable
         // the page can't choose the address
         _bridge.Handle(JsonSerializer.Serialize(new { type = "ver.open", url = "https://example.invalid/x.exe", uri = "file:///C:/Windows" }));
         _bridge.Handle("{\"type\":\"ver.open\"}");
+        for (var sw = Stopwatch.StartNew(); _opened.Count < 2 && sw.Elapsed < TimeSpan.FromSeconds(10);) Thread.Sleep(20);
         lock (_opened) Assert.Equal([VersionCheck.ReleasesPage, VersionCheck.ReleasesPage], _opened);
 
         // switched off: forgets what it found

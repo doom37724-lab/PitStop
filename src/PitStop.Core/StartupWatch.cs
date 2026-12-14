@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace PitStop.Core;
 
 /// <summary>One startup entry as the watch sees it. Path is only used to spot PitStop's own entry; it is never saved.</summary>
-public sealed record StartupSeen(string Id, string Kind, string ValueName, string Name, string? Path = null);
+public sealed record StartupSeen(string Id, string Kind, string ValueName, string Name, string? Path = null, bool On = true);
 
 /// <summary>What one look found. Busy = the known list couldn't be read or saved right now (another program had it open): try later.</summary>
 public sealed record StartupCheck(bool Busy, bool FirstTime, List<StartupSeen> New);
@@ -17,8 +17,10 @@ public sealed record StartupCheck(bool Busy, bool FirstTime, List<StartupSeen> N
 ///
 /// How it decides (also in docs/design.md):
 /// - An entry is known by where it is and its name in that place (the Run value's name or the Startup folder file's name),
-///   the same id the Startup screen uses. Its file path, version and on/off switch are not part of it, so an update that moves
-///   the program, Task Manager or PitStop switching it off and on, and undo are never "new".
+///   the same id the Startup screen uses. Its file path and version are not part of it, so an update that moves the program is never "new".
+/// - An entry that's off doesn't start, so it's remembered quietly, and told only if something switches it on later. Once it has
+///   been on, switching it off and on again (in PitStop, in Task Manager, or with undo) is never "new".
+/// - Some updaters put their version or a fresh number in the name: the same name with another number is the same entry.
 /// - The same name moving to another place of the same sort (your account → everyone, or the other way) is the same entry.
 /// - The first time, everything already there is known. The same goes for a sort of entry PitStop couldn't read before.
 /// - An entry that went away and comes back within 30 days is quiet (installers often remove and add it again while
@@ -56,6 +58,20 @@ public sealed class StartupWatch(string folder, Func<DateTime>? utcNow = null)
         public bool Told { get; init; }
         /// <summary>Already there when PitStop first looked (or its sort was first read): never "new".</summary>
         public bool Known { get; init; }
+        /// <summary>It has been on at least once since PitStop knows it. An entry that never was is told when it's switched on.</summary>
+        public bool EverOn { get; init; } = true;
+        /// <summary>On at the last look: nobody is told "now starts with Windows" about an entry that's off.</summary>
+        public bool On { get; init; } = true;
+    }
+
+    /// <summary>
+    /// A name without the parts an updater changes each time: {ids}, version numbers and long numbers. Null when it has none,
+    /// so ordinary names are only ever compared whole.
+    /// </summary>
+    internal static string? Stem(string valueName)
+    {
+        var t = System.Text.RegularExpressions.Regex.Replace(valueName, @"\{[0-9A-Fa-f-]{8,}\}|\d+(?:\.\d+){1,4}|\d{6,}", "#");
+        return t == valueName || t.Split('\\')[^1].Count(char.IsLetter) < 4 ? null : t;
     }
 
     internal sealed record FileShape(int Version, List<string>? Kinds, List<Entry>? Entries);
@@ -127,7 +143,12 @@ public sealed class StartupWatch(string folder, Func<DateTime>? utcNow = null)
                 if (byId.TryGetValue(s.Id, out var e))
                 {
                     // known: the name may have changed with an update; back from being away is quiet
-                    byId[s.Id] = e with { Name = name, Kind = s.Kind, GoneSince = null };
+                    byId[s.Id] = e with { Name = name, Kind = s.Kind, GoneSince = null, On = s.On, EverOn = e.EverOn || s.On };
+                    if (!e.EverOn && s.On)   // it was there but off until now: this is when it starts to matter
+                    {
+                        byId[s.Id] = byId[s.Id] with { Known = false, Told = false, FirstSeen = now };
+                        news.Add(s with { Name = name });
+                    }
                 }
                 else if (!firstTime && known.FirstOrDefault(k => !stillThere.Contains(k.Id) && FamilyOf(k.Kind) == FamilyOf(s.Kind)
                              && string.Equals(k.ValueName, s.ValueName, StringComparison.OrdinalIgnoreCase)
@@ -135,13 +156,19 @@ public sealed class StartupWatch(string folder, Func<DateTime>? utcNow = null)
                 {
                     // same name, moved from your account to everyone's (or back): the same entry
                     byId.Remove(moved.Id);
-                    byId[s.Id] = moved with { Id = s.Id, Kind = s.Kind, Name = name, GoneSince = null };
+                    byId[s.Id] = moved with { Id = s.Id, Kind = s.Kind, Name = name, GoneSince = null, On = s.On };
+                }
+                else if (!firstTime && Stem(s.ValueName) is { } stem && known.FirstOrDefault(k => k.Kind == s.Kind && k.EverOn
+                             && string.Equals(Stem(k.ValueName), stem, StringComparison.OrdinalIgnoreCase)) is { } older)
+                {
+                    // an updater's entry with a new number in its name. The old one can still be there for a while.
+                    byId[s.Id] = older with { Id = s.Id, ValueName = Cut(s.ValueName, 400), Name = name, GoneSince = null, On = s.On };
                 }
                 else
                 {
                     // a sort PitStop couldn't read before is all "known" the first time, so nobody gets a pile of notes
-                    bool quiet = firstTime || !kinds.Contains(s.Kind);
-                    byId[s.Id] = new Entry { Id = s.Id, Kind = s.Kind, ValueName = Cut(s.ValueName, 400), Name = name, FirstSeen = now, Known = quiet, Told = quiet };
+                    bool quiet = firstTime || !kinds.Contains(s.Kind) || !s.On;
+                    byId[s.Id] = new Entry { Id = s.Id, Kind = s.Kind, ValueName = Cut(s.ValueName, 400), Name = name, FirstSeen = now, Known = quiet, Told = quiet, On = s.On, EverOn = s.On };
                     if (!quiet) news.Add(s with { Name = name });
                 }
                 stillThere.Add(s.Id);
@@ -173,7 +200,7 @@ public sealed class StartupWatch(string folder, Func<DateTime>? utcNow = null)
             {
                 var (state, _, entries) = Read();
                 if (state != ReadState.Ok) return [];
-                return entries.Where(e => !e.Told && !e.Known && e.GoneSince is null).OrderBy(e => e.FirstSeen)
+                return entries.Where(e => !e.Told && !e.Known && e.On && e.GoneSince is null).OrderBy(e => e.FirstSeen)
                     .Select(e => new StartupSeen(e.Id, e.Kind, e.ValueName, e.Name)).ToList();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
@@ -195,6 +222,22 @@ public sealed class StartupWatch(string folder, Func<DateTime>? utcNow = null)
                 return true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
+    /// <summary>The owner switched these on in PitStop: that's no news to them.</summary>
+    public void SwitchedOnByOwner(IEnumerable<string> ids)
+    {
+        var set = ids.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        lock (Lock)
+        {
+            try
+            {
+                var (state, kinds, entries) = Read();
+                if (state == ReadState.Ok && entries.Any(e => set.Contains(e.Id) && !e.EverOn))
+                    Write(kinds, entries.Select(e => set.Contains(e.Id) ? e with { EverOn = true, On = true, Told = true } : e).ToList());
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 

@@ -212,4 +212,29 @@ public sealed class StorageGrowthTests : IDisposable
         Assert.Equal("first", g.CompareAndRemember(Drive(Now, ("Games", 12 * GB, false)), g.Deletes)!.State);   // the next scan saves as usual
         Assert.True(g.HasSaved);
     }
+
+    [Fact]
+    public void A_folder_something_was_moved_into_did_not_grow()
+    {
+        var r = StorageGrowth.Compare(Drive(Then, ("Foo", 50 * GB, false), ("Old", 5 * GB, false)),
+                                      Drive(Now, ("Old", 55 * GB, false), (@"Old\Foo", 50 * GB, false)));
+        Assert.Equal("moved", Assert.Single(r.Items).Kind);
+        // renamed inside a folder that really grew by something else: still shown
+        r = StorageGrowth.Compare(Drive(Then, ("Games", 60 * GB, false), (@"Games\A", 50 * GB, false)),
+                                  Drive(Now, ("Games", 70 * GB, false), (@"Games\B", 50 * GB, false)));
+        Assert.Equal("grew", r.Items.Single(i => i.Name == "Games").Kind);
+    }
+
+    [Fact]
+    public void A_folder_that_could_not_be_read_last_time_is_not_new()
+    {
+        var old = StorageGrowth.Summarize("C:", "1234ABCD", Then, 10 * GB, true, [(@"C:\Users", 10 * GB, true), (@"C:\Users\Kid", 0, true), (@"C:\Games", 60 * GB, false)]);
+        Assert.Contains(old.Folders, f => f.Path == @"Users\Kid" && f.Partial);
+        var now = StorageGrowth.Summarize("C:", "1234ABCD", Now, 60 * GB, false,
+            [(@"C:\Users", 50 * GB, false), (@"C:\Users\Kid", 40 * GB, false), (@"C:\Users\Kid\Videos", 39 * GB, false), (@"C:\Games", 90 * GB, false), (@"C:\Games\Made Up", 30 * GB, false), (@"C:\Users\New", 2 * GB, false)]);
+        var r = StorageGrowth.Compare(old, now);
+        Assert.All(r.Items.Where(i => i.Path.Contains("Kid")), i => Assert.Equal("cantTell", i.Kind));
+        Assert.Equal("new", r.Items.Single(i => i.Name == "Made Up").Kind);
+        Assert.Equal("new", r.Items.Single(i => i.Path == @"C:\Users\New").Kind);   // the unread part was in Kid, not here
+    }
 }

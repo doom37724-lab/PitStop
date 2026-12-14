@@ -48,6 +48,9 @@ public sealed class ClockNotes
         lock (_lock) return _waiting.Any(w => w.Kind == kind) || (_showing?.Kind == kind && utcNow < _freeAt);
     }
 
+    /// <summary>A note of this kind is in the queue and hasn't been shown yet.</summary>
+    public bool NotShownYet(string kind) { lock (_lock) return _waiting.Any(w => w.Kind == kind); }
+
     public void Drop(string kind) { lock (_lock) _waiting.RemoveAll(w => w.Kind == kind); }
 
     /// <summary>

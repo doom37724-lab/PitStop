@@ -13,6 +13,8 @@ public sealed record RawTask(
 {
     /// <summary>Programs the task runs after the first one (a task can run several, one after the other).</summary>
     public IReadOnlyList<(string? Exe, string? Args)> MoreActions { get; init; } = [];
+    /// <summary>For tasks that run a handler instead of a program: the handlers' files, as registered for the whole PC. An empty text = it couldn't be told.</summary>
+    public IReadOnlyList<string> HandlerFiles { get; init; } = [];
 }
 
 /// <summary>
@@ -68,9 +70,16 @@ public static class StartupExtras
         var actions = new List<(string? Exe, string? Args)>();
         if (t.ExePath is not null) actions.Add((t.ExePath, t.Arguments));
         actions.AddRange(t.MoreActions);
-        if (actions.Count == 0) return t.ComHandler && t.Author is { Length: > 0 };   // a built-in handler, written by Microsoft
+        // a handler's file decides when it's known; many of Windows' own tasks don't name an author
+        if (t.HandlerFiles.Any(h => h.Length > 0 && !OwnFile(h, own, windowsDir, programFiles))) return false;
+        bool handlersOwn = t.HandlerFiles.Count > 0 && t.HandlerFiles.All(h => h.Length > 0);
+        if (t.ComHandler && !handlersOwn && t.Author is not { Length: > 0 }) return false;
+        if (actions.Count == 0) return t.ComHandler;
         return actions.All(x => OwnAction(x.Exe, x.Args, own, windowsDir, programFiles));
     }
+
+    static bool OwnFile(string file, string[] own, string windowsDir, string programFiles) =>
+        Expand(file, windowsDir, programFiles) is { } f && !f.Contains("..", StringComparison.Ordinal) && !f.Contains('%') && !UserWritable(f) && own.Any(o => f.StartsWith(o, StringComparison.OrdinalIgnoreCase));
 
     static bool OwnAction(string? exePath, string? args, string[] own, string windowsDir, string programFiles)
     {
@@ -80,9 +89,9 @@ public static class StartupExtras
         // a bare program name counts only for Windows' own well-known programs (another name could be found in a folder anyone can write to)
         bool ownExe = !exe.Contains('\\') && !exe.Contains('/')
             ? BareWindowsPrograms.Contains(name)
-            : own.Any(o => exe.StartsWith(o, StringComparison.OrdinalIgnoreCase));
+            : !UserWritable(exe) && own.Any(o => exe.StartsWith(o, StringComparison.OrdinalIgnoreCase));
         if (!ownExe) return false;
-        if (ScriptHosts.Contains(name) && !OnlySwitches(args)) return false;
+        if (ScriptHosts.Contains(name) && !OnlySwitches(args) && !OneWindowsFile(name, args, windowsDir, programFiles)) return false;
         return !ArgumentsReachOut(args, own);
     }
 
@@ -102,7 +111,34 @@ public static class StartupExtras
 
     /// <summary>Programs that run whatever they're told to. Given anything but switches, the task isn't counted as Windows' own.</summary>
     static readonly HashSet<string> ScriptHosts = new(StringComparer.OrdinalIgnoreCase)
-    { "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32", "rundll32", "msiexec", "conhost", "forfiles", "wmic", "bash", "wsl" };
+    { "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32", "rundll32", "msiexec", "conhost", "forfiles", "wmic", "bash", "wsl", "sc", "schtasks" };
+
+    /// <summary>Folders inside System32 that normal users can write to: a program there isn't counted as Windows' own.</summary>
+    static bool UserWritable(string path) => new[] { @"\System32\spool\", @"\System32\Tasks\", @"\SysWOW64\Tasks\" }.Any(f => path.Contains(f, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// cmd or rundll32 running exactly one file directly in System32, which only admins can put there, like Windows' own
+    /// "cmd /d /c %SystemRoot%\system32\hpatchmonTask.cmd". Anything more on the line, and it doesn't count.
+    /// </summary>
+    static bool OneWindowsFile(string host, string? args, string windowsDir, string programFiles)
+    {
+        bool cmd = host.Equals("cmd", StringComparison.OrdinalIgnoreCase);
+        if (!cmd && !host.Equals("rundll32", StringComparison.OrdinalIgnoreCase)) return false;
+        var m = System.Text.RegularExpressions.Regex.Match(args ?? "", cmd ? @"^\s*(?:/[A-Za-z]\s+)*(?<f>[^\s""&|<>^;,()]+\.cmd)\s*$" : @"^\s*(?:/[A-Za-z]\s+)*(?<f>[^\s""&|<>^;,()]+\.dll),[A-Za-z0-9_]+\s*$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success || Expand(m.Groups["f"].Value, windowsDir, programFiles) is not { } f) return false;
+        string sys = Slash(windowsDir) + "System32\\";
+        return f.StartsWith(sys, StringComparison.OrdinalIgnoreCase) && !f[sys.Length..].Contains('\\') && !f.Contains('%') && !f.Contains("..", StringComparison.Ordinal);
+    }
+
+    static readonly HashSet<string> Interpreters = new(StringComparer.OrdinalIgnoreCase)
+    { "python", "pythonw", "py", "pyw", "node", "java", "javaw", "ruby", "perl", "php", "autohotkey", "autohotkey64", "dotnet" };
+
+    /// <summary>Programs that run someone's script: "Python" says nothing about what starts, so the entry's own name is shown.</summary>
+    public static bool IsInterpreter(string exe) => Interpreters.Contains(ProgramName(exe));
+
+    /// <summary>A file's description or maker that its author never filled in, like "TODO: &lt;File description&gt;".</summary>
+    public static bool NotFilledIn(string? s) => s is not null && (s.StartsWith("TODO", StringComparison.OrdinalIgnoreCase) || (s.Contains('<') && s.Contains('>')));
 
     /// <summary>Arguments made only of switches like /d or -NoProfile (no file, no command).</summary>
     static bool OnlySwitches(string? args) =>
@@ -119,7 +155,7 @@ public static class StartupExtras
         foreach (System.Text.RegularExpressions.Match v in System.Text.RegularExpressions.Regex.Matches(args, "%[^%]*%"))
             if (!v.Value.Equals("%windir%", StringComparison.OrdinalIgnoreCase) && !v.Value.Equals("%SystemRoot%", StringComparison.OrdinalIgnoreCase)) return true;
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(args, @"[A-Za-z]:[\\/][^""\s,;]*"))
-            if (!own.Any(o => m.Value.Replace('/', '\\').StartsWith(o, StringComparison.OrdinalIgnoreCase))) return true;
+            if (UserWritable(m.Value.Replace('/', '\\')) || !own.Any(o => m.Value.Replace('/', '\\').StartsWith(o, StringComparison.OrdinalIgnoreCase))) return true;
         return false;
     }
 
@@ -280,12 +316,12 @@ public sealed class WindowsStartupExtras : IStartupExtras
             }
             if (!signIn && !boot) return null;
             string? exe = null, args = null; bool com = false;
-            var more = new List<(string?, string?)>();
+            var more = new List<(string?, string?)>(); var handlers = new List<string>();
             foreach (dynamic a in def.Actions)
             {
                 int type = a.Type;
                 if (type == ActionExec) { string? pa = a.Path, ar = a.Arguments; if (exe is null) { exe = pa; args = ar; } else more.Add((pa, ar)); }
-                else if (type == ActionCom) com = true;
+                else if (type == ActionCom) { com = true; handlers.Add(HandlerFile((string?)a.ClassId)); }
                 else more.Add((null, null));   // mail or message actions (old kinds): never Windows' own
             }
             dynamic p = def.Principal;
@@ -294,9 +330,23 @@ public sealed class WindowsStartupExtras : IStartupExtras
             string? author = def.RegistrationInfo.Author;
             return new RawTask((string)t.Path, (string)t.Name, (bool)t.Enabled, signIn, boot, author, exe, args, com, user,
                 runLevel == RunLevelHighest, !string.IsNullOrEmpty(user) && IsMe(user, me), !string.IsNullOrEmpty(group), (string)t.Xml)
-            { MoreActions = more };
+            { MoreActions = more, HandlerFiles = handlers };
         }
         catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidCastException or IOException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }
+    }
+
+    /// <summary>The file behind a handler's id, as registered for the whole PC (only admins can change that). Empty when it isn't there; "?" when this account has its own version, which never counts as Windows' own.</summary>
+    static string HandlerFile(string? classId)
+    {
+        if (!Guid.TryParse(classId, out var id)) return "";
+        var key = $@"Software\Classes\CLSID\{id:B}";
+        try
+        {
+            using (var mine = Registry.CurrentUser.OpenSubKey(key)) if (mine is not null) return "?";
+            using var k = Registry.LocalMachine.OpenSubKey(key + @"\InprocServer32");
+            return k?.GetValue(null) as string ?? "";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return ""; }
     }
 
     static bool IsMe(string who, System.Security.Principal.WindowsIdentity me)

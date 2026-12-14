@@ -35,18 +35,25 @@ public sealed class StorageMap
         try { children = dir.EnumerateFileSystemInfos("*", Opts).ToList(); }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException) { return new(path, 0, 0, true, []); }
 
+        // a whole drive that wasn't measured to the end yet: start clean, so leftovers of a stopped scan don't make it half a scan
+        if (path.Length <= 3)
+            lock (_lock)
+                if (!_sizes.ContainsKey(path))
+                    foreach (var k in _sizes.Keys.Where(k => k.StartsWith(path, StringComparison.OrdinalIgnoreCase)).ToList()) _sizes.Remove(k);
+
         long counted = 0;
         bool fresh = true;
         foreach (var c in children)
         {
             ct.ThrowIfCancellationRequested();
-            if (c is FileInfo f) { entries.Add(new(f.Name, f.FullName, false, Safe(() => f.Length), 1, false)); continue; }
+            if (c is FileInfo f) { entries.Add(new(f.Name, f.FullName, false, SizeOf(f), 1, false)); continue; }
             var sub = Norm(c.FullName);
             (long bytes, long files, bool partial) size;
             bool known;
             lock (_lock) known = _sizes.TryGetValue(sub, out size);
             if (!known) size = Walk(sub, 0, ref counted, progress, ct);
             else fresh = false;
+            if (size.partial && fresh && !Directory.Exists(path)) fresh = false;   // the drive was unplugged meanwhile
             entries.Add(new(c.Name, sub, true, size.bytes, size.files, size.partial));
         }
         long total = entries.Sum(e => e.Bytes), files = entries.Sum(e => e.Files);
@@ -65,7 +72,7 @@ public sealed class StorageMap
             {
                 if (c is FileInfo f)
                 {
-                    bytes += Safe(() => f.Length); files++;
+                    bytes += SizeOf(f); files++;
                     if (++counted % 5000 == 0) progress?.Report((counted, path));
                 }
                 else
@@ -91,6 +98,9 @@ public sealed class StorageMap
                     && kv.Key[prefix.Length..].Count(c => c == sep) < depth)
                 .Select(kv => (kv.Key, kv.Value.bytes, kv.Value.partial)).ToList();
     }
+
+    /// <summary>Files that are only online (OneDrive and the like) take almost no space here, so they count as 0.</summary>
+    static long SizeOf(FileInfo f) => Safe(() => Cleanup.IsCloudOnly(f) ? 0 : f.Length);
 
     static long Safe(Func<long> f) { try { return f(); } catch { return 0; } }
     static string Norm(string p) { var full = System.IO.Path.GetFullPath(p); return full.Length > 3 ? full.TrimEnd('\\') : full; }

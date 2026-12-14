@@ -532,8 +532,15 @@ public sealed class MainForm : Form
     static bool FullScreenBusy() => SHQueryUserNotificationState(out var st) == 0 && st is 2 or 3 or 4;
 
     /// <summary>Too-much-use warnings go first in the queue, and don't wait for a game to end (they are about now).</summary>
-    void Warn(List<HogWarning> warnings)
+    readonly List<HogWarning> _hogWaiting = [];   // warnings in the note that's still waiting (loop thread only)
+
+    void Warn(List<HogWarning> fresh)
     {
+        // a note that hasn't shown yet is replaced by this one, so its warnings go along: each app is only warned about once in a while
+        if (!_clock.NotShownYet(ClockNote.Hog)) _hogWaiting.Clear();
+        _hogWaiting.RemoveAll(w => fresh.Any(f => f.App == w.App));
+        _hogWaiting.AddRange(fresh);
+        var warnings = _hogWaiting;
         string title = warnings.Count == 1 ? $"{NoteText.Plain(warnings[0].App)} is hogging your PC" : $"{warnings.Count} apps are hogging your PC";
         string text = string.Join("\n", warnings.Select(w => NoteText.Plain(w.Text))) + "\nClick to see what's using your PC.";
         _clock.Add(new ClockNote(ClockNote.Hog, NoteText.Cut(title, 63), NoteText.Cut(text, 250), "overview", WaitForQuiet: false));

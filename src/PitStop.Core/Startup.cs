@@ -112,11 +112,13 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         var exe = StartupExtras.Expand(t.ExePath, WindowsDir, ProgramFilesDir);
         string? publisher = null; string? desc = null;
         // a task run through cmd, PowerShell, rundll32 and the like is named by the task, never "Windows PowerShell, by Microsoft"
-        bool host = exe is not null && StartupExtras.IsScriptHost(exe);
+        bool host = exe is not null && (StartupExtras.IsScriptHost(exe) || StartupExtras.IsInterpreter(exe));
         if (exe is not null && !host && Path.IsPathFullyQualified(exe) && File.Exists(exe))
             try { var vi = FileVersionInfo.GetVersionInfo(exe); publisher = vi.CompanyName?.Trim(); desc = vi.FileDescription?.Trim(); } catch { }
+        if (StartupExtras.NotFilledIn(desc)) desc = null;
+        if (StartupExtras.NotFilledIn(publisher)) publisher = null;
         string name = StartupWatch.Clean(!string.IsNullOrEmpty(desc) && desc.Length <= 40 ? desc : t.Name);
-        var (what, verdict, why) = StartupKnowledge.Lookup(exe is null ? t.Name : Path.GetFileNameWithoutExtension(exe), t.Name, publisher);
+        var (what, verdict, why) = StartupKnowledge.Lookup(exe is null || host ? t.Name : Path.GetFileNameWithoutExtension(exe), t.Name, publisher);
         var cant = StartupExtras.NeedsAdmin(t);
         string when = t.AtSignIn ? "at sign-in" : "when the PC starts";
         string command = exe is null ? (t.ComHandler ? "A built-in Windows handler" : "No program") : (exe + (string.IsNullOrWhiteSpace(t.Arguments) ? "" : " " + t.Arguments));
@@ -173,11 +175,11 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         return (items.OrderBy(i => !i.Enabled).ThenBy(i => Order(i.Verdict)).ThenBy(i => i.Name).ToList(), kinds);
     }
 
-    /// <summary>An entry as the "New at startup" watch sees it: where it is and its name there, never its on/off switch.</summary>
+    /// <summary>An entry as the "New at startup" watch sees it: where it is, its name there, and whether it's on.</summary>
     public static StartupSeen Seen(StartupItem i)
     {
         int bar = i.Id.IndexOf('|');
-        return new(i.Id, bar > 0 ? i.Id[..bar] : i.Id, bar > 0 ? i.Id[(bar + 1)..] : i.Id, i.Name, i.FilePath);
+        return new(i.Id, bar > 0 ? i.Id[..bar] : i.Id, bar > 0 ? i.Id[(bar + 1)..] : i.Id, i.Name, i.FilePath, i.Enabled);
     }
 
     static int Order(string verdict) => verdict switch { "Not needed" => 0, "Your choice" => 1, "Not sure" => 2, _ => 3 };
@@ -189,6 +191,9 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         string? publisher = null; string? desc = null;
         if (file is not null && File.Exists(file))
             try { var vi = FileVersionInfo.GetVersionInfo(file); publisher = vi.CompanyName?.Trim(); desc = vi.FileDescription?.Trim(); } catch { }
+        if (file is not null && StartupExtras.IsInterpreter(file)) desc = publisher = null;
+        if (StartupExtras.NotFilledIn(desc)) desc = null;
+        if (StartupExtras.NotFilledIn(publisher)) publisher = null;
         var key = file is null ? valueName : Path.GetFileNameWithoutExtension(file);
         var (what, verdict, why) = StartupKnowledge.Lookup(key, valueName, publisher);
         string name = !string.IsNullOrEmpty(desc) && desc.Length <= 40 ? desc : valueName;
@@ -230,6 +235,9 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
             var valueName = i.Id[(i.Id.IndexOf('|') + 1)..];
             return new UndoData(i.Id, i.Name, machine, approvedKey, valueName, ReadApproved(machine, approvedKey, valueName));
         }).Concat(extras).ToList();
+        // every pick was refused (changed, gone, needs admin): nothing happens, so nothing goes into History
+        if (plan.Count == 0)
+            return (new Change { Kind = ChangeKind, Title = "Nothing was changed at startup", State = ChangeState.Failed, Note = problems.Count == 0 ? null : string.Join(" ", problems) }, problems);
         // written to History before anything changes
         var change = history.Begin(ChangeKind, $"Turned {(on ? "on" : "off")} {Plural(plan.Count)} at startup", plan.Select(p => p.Name), plan);
 

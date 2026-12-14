@@ -228,7 +228,7 @@ What it is: when a program adds itself to the apps that start with Windows, a no
 
 **Where it looks.** The same places the Startup screen reads: the Run lists for your account and for everyone (64-bit and 32-bit), and the two Startup folders. Store apps and scheduled tasks are job 5. A place that can't be read this time (no permission, a locked folder) is left out of that look, and its entries are never called gone because of it.
 
-**What counts as the same entry.** An entry is where it is plus its name there (the Run value's name, or the file name in the Startup folder). Its command, path, version and on/off switch are not part of it. So:
+**What counts as the same entry.** An entry is where it is plus its name there (the Run value's name, or the file name in the Startup folder). Its command, path and version are not part of it. An entry that's off doesn't start, so it's remembered quietly and only told when something switches it on for the first time; after that, off and on again is never new. A name that only differs in a version number, a long number or an {id} is the same entry, because some updaters change those every time. So:
 - An update that changes the path or version (`C:\App\1.2\app.exe` becoming `C:\App\1.3\app.exe`) isn't new.
 - Switching an entry off or on, by PitStop or by Task Manager, and Undo in History, aren't new: the switch lives in a separate place Windows keeps, and the name and place stay the same.
 - Moving between your account's list and everyone's list (or between the two Startup folders) with the same name isn't new either. Some installers do that when they're updated.
@@ -269,7 +269,7 @@ Programs that run other code (cmd, PowerShell, script hosts, rundll32, regsvr32,
 Windows' own only with nothing but plain switches after them, so `powershell -enc ...` is always shown. Words like "ESET" or
 "Intel" in the warnings below are matched as whole words only.
 A task in Windows' folder that runs something from a user folder, directly or through cmd.exe or a script host, is shown,
-so nothing can hide there. Showing a Windows task by mistake is harmless; hiding someone else's would not be.
+so nothing can hide there. Showing a Windows task by mistake is harmless; hiding someone else's would not be. Windows doesn't tell normal programs about tasks that only admins may see, so the screen says a few could be missing.
 
 **Switching.** Only the task's own Enabled switch is used (the same as "Disable" in Task Scheduler). Tasks are never deleted or
 edited. Store apps use the same on/off value that Windows Settings and Task Manager write (`State` under
@@ -302,7 +302,7 @@ Opening the drive again from sizes PitStop already has isn't a new scan; it show
 **What is kept** (`storage-summary.json` in PitStop's own folder):
 - per drive: the drive letter, the drive's serial number (to notice when the letter now belongs to another drive), the time of the scan,
   the total, and whether everything could be measured;
-- folders down to 3 levels below the drive (like `C:\Users\Name\Videos`), only those of 50 MB or more, at most 1500 per drive
+- folders down to 3 levels below the drive (like `C:\Users\Name\Videos`), only those of 50 MB or more (and any that couldn't be read fully, so they aren't called new later), at most 1500 per drive. Files that are only online (like OneDrive's) count as 0
   (the biggest), names of at most 260 characters and no control characters;
 - at most 26 drives, and the whole file stays under 1 MB (the oldest drives go first). A file over 2 MB, or a damaged one, is
   ignored and the next scan starts over. A busy file means no comparison this time.

@@ -139,6 +139,8 @@ sealed class Bridge
     }
 
     /// <summary>Run a change with nothing else changing at the same time.</summary>
+    int _changes;   // goes up after every change, so a slow reading can tell that it's out of date
+
     void OneAtATime(SemaphoreSlim gate, Action change, string? busyText = null, string? op = null)
     {
         if (busyText is not null)
@@ -146,7 +148,7 @@ sealed class Bridge
             if (!gate.Wait(0)) { Send("error", new { text = busyText, op }); return; }
         }
         else gate.Wait();
-        try { change(); } finally { gate.Release(); }
+        try { change(); } finally { Interlocked.Increment(ref _changes); gate.Release(); }
     }
 
     /// <summary>Lets go of cached folder sizes and the last scan (when the window closes to the clock).</summary>
@@ -220,10 +222,16 @@ sealed class Bridge
             case "st.load":
             {
                 // the old entries show first; scheduled tasks and Store apps follow when they're read (with a time limit)
+                int before = Volatile.Read(ref _changes);
                 var quick = ReadStartup?.Invoke() ?? _startup.Read();
                 Send("st.list", new { items = quick.items, newIds = NewStartupIds(), reading = true });
                 var full = LookAtStartupNow(seenOnScreen: true);
-                Send("st.list", StartupView(full));
+                // something was switched while the tasks were being read: that reading is out of date, so read again before showing it
+                OneAtATime(_changeGate, () =>
+                {
+                    if (Volatile.Read(ref _changes) != before) full = FullStartupList();
+                    Send("st.list", StartupView(full));
+                });
                 break;
             }
             case "st.set":
@@ -233,8 +241,9 @@ sealed class Bridge
                 OneAtATime(_changeGate, () =>
                 {
                     var (change, problems) = on ? _startup.TurnOn(ids) : _startup.TurnOff(ids);
+                    if (on && _getSettings().NewStartupNoteOn) StartupWatch.SwitchedOnByOwner(ids);
                     var full = FullStartupList();
-                    Send("st.done", new { change = ChangeView(change), problems, items = full.Items, newIds = NewStartupIds(), hidden = full.WindowsTasksHidden, slow = full.TimedOut });
+                    Send("st.done", new { change = ChangeView(change), problems, items = full.Items, newIds = NewStartupIds(), hidden = full.WindowsTasksHidden, slow = full.TimedOut, missing = !full.ExtrasRead });
                 });
                 break;
             }
@@ -390,10 +399,17 @@ sealed class Bridge
                 {
                     int deletesAtStart = StorageGrowth.Deletes;   // a "Delete" while this scan runs wins
                     var progress = new ThrottledFiles(v => Send("sx.progress", new { path, files = v.files, where = v.where }));
+                    var idBefore = StorageGrowth.DriveOf(path) is null ? null : VolumeIdOf(path);
                     var level = _storage.Open(path, progress, cts.Token);
                     // a whole drive measured just now, start to finish: compare it with the last scan of the same drive
                     var drive = StorageGrowth.DriveOf(level.Path);
-                    if (drive is not null && level.Fresh && !cts.IsCancellationRequested)
+                    if (drive is not null && (!Directory.Exists(level.Path) || VolumeIdOf(level.Path) != idBefore))
+                    {
+                        // unplugged or swapped while it was measured: these sizes mean nothing, and the last good scan is kept
+                        _storage.Forget();
+                        lock (_grew) _grew.Remove(drive);
+                    }
+                    else if (drive is not null && level.Fresh && !cts.IsCancellationRequested)
                     {
                         var summary = StorageGrowth.Summarize(drive, VolumeIdOf(level.Path), DateTime.UtcNow, level.Bytes, level.Partial,
                             _storage.Measured(level.Path, StorageGrowth.MaxDepth));
@@ -535,7 +551,7 @@ sealed class Bridge
             {
                 _changeGate.Wait();
                 List<(Change change, bool ok, string note)> results;
-                try { results = _history.UndoAll(); } finally { _changeGate.Release(); }
+                try { results = _history.UndoAll(); } finally { Interlocked.Increment(ref _changes); _changeGate.Release(); }
                 if (results.Any(r => r.ok)) _storage.Forget();
                 int okCount = results.Count(r => r.ok);
                 var notes = results.Where(r => !r.ok).Select(r => $"{r.change.Title}: {r.note}").ToList();
@@ -662,7 +678,7 @@ sealed class Bridge
         return _startup.ReadAll(remember: remember, extras: extras);
     }
 
-    object StartupView(StartupList l) => new { items = l.Items, newIds = NewStartupIds(), reading = false, hidden = l.WindowsTasksHidden, slow = l.TimedOut };
+    object StartupView(StartupList l) => new { items = l.Items, newIds = NewStartupIds(), reading = false, hidden = l.WindowsTasksHidden, slow = l.TimedOut, missing = !l.ExtrasRead };
 
     /// <summary>
     /// Reads the startup list and compares it with the known one. Opening the Startup screen counts as seeing what's new there,

@@ -119,7 +119,7 @@ public sealed class StorageGrowth(string folder)
     {
         string root = drive.TrimEnd('\\') + "\\";
         var keep = folders
-            .Where(f => f.path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && f.path.Length > root.Length && f.bytes >= MinFolder)
+            .Where(f => f.path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && f.path.Length > root.Length && (f.bytes >= MinFolder || f.partial))   // one that couldn't be read is kept, so it isn't called new when it can be
             .Select(f => new FolderSize(f.path[root.Length..].TrimEnd('\\'), f.bytes, f.partial))
             .Where(f => f.Path.Length <= MaxPathChars && f.Path.Count(c => c == '\\') < MaxDepth && !f.Path.Any(char.IsControl))
             .GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
@@ -180,6 +180,9 @@ public sealed class StorageGrowth(string folder)
         // gone since the last scan (or shrunk below the size that's kept): a new folder of about the same size looks moved or renamed
         string root = now.Drive + "\\";
         var gone = before.Values.Where(b => !after.ContainsKey(b.Path) && !SafeThere(stillThere, root + b.Path)).ToList();
+        // folders that weren't measured fully, with no smaller such folder known inside them: what's missing may be anywhere in them
+        var partly = before.Values.Where(b => b.Partial).ToList();
+        var unread = partly.Where(b => !partly.Any(x => Inside(x.Path, b.Path))).ToList();
         var candidates = new List<GrowthItem>();
         int small = 0;
         foreach (var a in after.Values)
@@ -197,7 +200,7 @@ public sealed class StorageGrowth(string folder)
                 var twin = gone.Where(g => !g.Partial && !a.Partial && Similar(g.Bytes, a.Bytes))
                     .OrderBy(g => SameName(g.Path, a.Path) ? 0 : 1).ThenBy(g => Math.Abs(g.Bytes - a.Bytes)).FirstOrDefault();
                 if (twin is not null) { gone.Remove(twin); candidates.Add(new(root + a.Path, Name(a.Path), twin.Bytes, a.Bytes, "moved", root + twin.Path)); }
-                else candidates.Add(new(root + a.Path, Name(a.Path), 0, a.Bytes, a.Partial ? "cantTell" : "new", null));
+                else candidates.Add(new(root + a.Path, Name(a.Path), 0, a.Bytes, a.Partial || unread.Any(u => Inside(a.Path, u.Path)) ? "cantTell" : "new", null));
             }
         }
 
@@ -210,8 +213,9 @@ public sealed class StorageGrowth(string folder)
         var dropped = new HashSet<GrowthItem>();
         foreach (var p in growth)
         {
-            var nearest = growth.Where(c => c != p && Inside(c.Path, p.Path) && !growth.Any(m => m != c && m != p && Inside(c.Path, m.Path) && Inside(m.Path, p.Path)));
-            long covered = nearest.Sum(c => c.Change);
+            var nearest = candidates.Where(c => c != p && Inside(c.Path, p.Path) && !candidates.Any(m => m != c && m != p && Inside(c.Path, m.Path) && Inside(m.Path, p.Path)));
+            // a folder moved here from elsewhere explains its whole size; one moved within this folder only what it grew
+            long covered = nearest.Sum(c => c.Kind == "moved" && !Inside(c.MovedFrom!, p.Path) ? c.Now : c.Change);
             if (p.Change > 0 && covered >= p.Change * 8 / 10) dropped.Add(p);
         }
         var items = candidates.Where(c => !dropped.Contains(c))

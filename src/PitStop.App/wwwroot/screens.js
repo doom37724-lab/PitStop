@@ -188,7 +188,8 @@ function renderStartup() {
     ${off.length ? `<div class="card"><div class="card-h"><h2>Switched off <span class="muted small">(${off.length})</span></h2></div><ul class="rows">${off.map(row).join("")}</ul></div>` : ""}
     ${st.reading ? `<div class="card"><p class="muted">Still reading scheduled tasks and Store apps…</p></div>` : ""}
     ${!st.reading && st.slow ? `<div class="card"><p class="muted">Windows took too long to list scheduled tasks, so some may be missing. Look again later.</p></div>` : ""}
-    ${!st.reading && st.hidden > 0 ? `<p class="muted small st-hidden">${st.hidden === 1 ? "1 Windows task also runs" : `${st.hidden} Windows tasks also run`} at sign-in or start-up. ${st.hidden === 1 ? "It's" : "They're"} part of Windows, so ${st.hidden === 1 ? "it's" : "they're"} not listed.</p>` : ""}
+    ${!st.reading && !st.slow && st.missing ? `<div class="card"><p class="muted">PitStop couldn't read all scheduled tasks or Store apps, so some may be missing. Look again later.</p></div>` : ""}
+    ${!st.reading && st.hidden > 0 ? `<p class="muted small st-hidden">${st.hidden === 1 ? "1 Windows task also runs" : `${st.hidden} Windows tasks also run`} at sign-in or start-up. ${st.hidden === 1 ? "It's" : "They're"} part of Windows, so ${st.hidden === 1 ? "it's" : "they're"} not listed. Windows doesn't show PitStop tasks that only an admin may see, so a few could be missing here.</p>` : ""}
     <div class="bar-actions"><span class="what" id="stWhat"></span><button class="btn ghost" id="stReset">Clear</button><button class="btn" id="stApply"></button></div>`;
   body.querySelectorAll(".st-sw").forEach(sw => sw.onchange = () => {
     const item = st.items.find(i => i.id === sw.dataset.id);
@@ -471,7 +472,7 @@ function grewHtml(L) {
   else if (g.state === "compared") {
     const items = (Array.isArray(g.items) ? g.items : []).filter(i => i && GREW_KIND[i.kind]);
     const t = g.total && typeof g.total === "object" ? g.total : null;
-    const totalLine = !t ? `Can't tell how much the whole drive changed: some folders couldn't be measured fully.`
+    const totalLine = !t ? `Can't tell how much the whole drive changed, because Windows keeps some folders locked.`
       : t.same ? `The whole drive is about the same size as on ${since}.`
       : `Since ${since}, the folders PitStop measured ${t.up ? "grew" : "shrank"} by <b>${h(t.text)}</b> in all.`;
     const row = i => {
@@ -703,14 +704,14 @@ window.PitStopScreens = {
       case "gm.stopped": toast(m.note, !m.ok); gm.outcomes = null; gm.active = null; host("gm.load"); break;
       case "st.list":
         st.items = Array.isArray(m.items) ? m.items : []; st.newIds = Array.isArray(m.newIds) ? m.newIds : [];
-        st.reading = m.reading === true; st.hidden = typeof m.hidden === "number" ? m.hidden : 0; st.slow = m.slow === true;
+        st.reading = m.reading === true; st.hidden = typeof m.hidden === "number" ? m.hidden : 0; st.slow = m.slow === true; st.missing = m.missing === true;
         // the full list arriving while switches are flipped keeps what was flipped (only for entries still there and still different)
         if (!st.reading) st.pending = Object.fromEntries(Object.entries(st.pending).filter(([k, v]) => st.items.some(i => i.id === k && canFlip(i) && i.enabled !== v)));
         else st.pending = {};
         if (!st.applying) renderStartup(); break;
       case "st.done":
         st.items = m.items; if (Array.isArray(m.newIds)) st.newIds = m.newIds;
-        if (typeof m.hidden === "number") st.hidden = m.hidden; st.slow = m.slow === true; st.problems.push(...m.problems);
+        if (typeof m.hidden === "number") st.hidden = m.hidden; st.slow = m.slow === true; st.missing = m.missing === true; st.problems.push(...m.problems);
         if (st.queue.length) { host("st.set", st.queue.shift()); break; }
         st.applying = false; renderStartup(); toast(st.problems.length ? st.problems.join(" ") : "Done. You can undo this in History.", st.problems.length > 0); break;
       case "cl.progress": cl.pct = m.pct; cl.step = m.text; if (cl.tab === "files") updateRing(); break;
