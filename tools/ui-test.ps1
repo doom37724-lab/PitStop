@@ -1,6 +1,7 @@
 # Click-through test of every PitStop screen, using ONLY test items it makes itself:
 #  - a dummy app that uses 600 MB (for game mode to suggest and close),
 #  - a made-up startup entry "PitStopTest-UI" (marked New, switched off, then back on),
+#  - a made-up scheduled task "PitStopTest-UI-Task" for your account only, at sign-in (listed, never switched; removed at the end),
 #  - a made-up app "PitStop Test App" (installed into the test folder, then removed with one-click Uninstall),
 #  - three made-up "old" files in %TEMP%\PitStopUITest (recycled, then restored).
 # Uses its own data folder, so your real PitStop history and settings are not touched.
@@ -43,6 +44,11 @@ New-Item -ItemType Directory -Force $left | Out-Null; Set-Content "$left\setting
 $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $sc.TargetPath = "$work\apps\PitStopTestApp\readme.txt"; $sc.Save()
 # made-up startup entry
 New-ItemProperty -Path $run -Name "PitStopTest-UI" -Value "`"$dummy`" --from-startup" -PropertyType String -Force | Out-Null
+# made-up scheduled task for this account only (no admin); if Windows refuses, the test says so and goes on without it
+try {
+  Register-ScheduledTask -TaskName "PitStopTest-UI-Task" -Action (New-ScheduledTaskAction -Execute $dummy -Argument "--from-task") `
+    -Trigger (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME") -Description "Made up by the PitStop UI test" -Force | Out-Null
+} catch { "Made-up scheduled task skipped: " + $_.Exception.Message }
 # memory-hungry dummy app
 $d = Start-Process $dummy -ArgumentList "--heavy" -PassThru
 Start-Sleep 3
@@ -89,6 +95,7 @@ $sw = (Get-ItemProperty $approved -ErrorAction SilentlyContinue)."PitStopTest-UI
 Stop-Ours PitStopDummy $dummies
 Remove-ItemProperty -Path $run -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path $approved -Name "PitStopTest-UI" -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName "PitStopTest-UI-Task" -Confirm:$false -ErrorAction SilentlyContinue
 if (Test-Path $testKey) { $u = (Get-ItemProperty $testKey).UninstallString.Trim('"'); Start-Process $u -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES" -Wait }
 Remove-Item $left, $link -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

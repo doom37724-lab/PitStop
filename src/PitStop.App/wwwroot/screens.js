@@ -162,12 +162,14 @@ function renderGame() {
 }
 
 // ================= STARTUP =================
-let st = { items: [], pending: {}, newIds: [] };
+let st = { items: [], pending: {}, newIds: [], reading: false, hidden: 0, slow: false, applying: false };
+const ST_TYPE = { __proto__: null, task: "Scheduled task", store: "Store app" };
+const canFlip = i => i.canSwitch !== false;
 const isNew = i => Array.isArray(st.newIds) && st.newIds.includes(i.id);
 const VERDICT_CLASS = { __proto__: null, "Not needed": "good", "Your choice": "choice", "Keep on": "keep", "Not sure": "" };
 function renderStartup() {
   const body = $("stBody");
-  if (!st.items.length) { body.innerHTML = `<div class="card"><p class="empty">No startup apps found.</p></div>`; return; }
+  if (!st.items.length) { body.innerHTML = `<div class="card"><p class="empty">${st.reading ? "Reading the startup list…" : "No startup apps found."}</p></div>`; return; }
   // entries that started with Windows only lately come first, marked New (PitStop never switches them off itself)
   const newFirst = list => [...list.filter(isNew), ...list.filter(i => !isNew(i))];
   const on = newFirst(st.items.filter(i => i.enabled)), off = newFirst(st.items.filter(i => !i.enabled));
@@ -175,17 +177,22 @@ function renderStartup() {
   const row = i => {
     const want = st.pending[i.id] ?? i.enabled;
     return `<li class="row norow-check ${want ? "" : "offrow"}${isNew(i) ? " st-new" : ""}">
-      <div><div class="nm">${h(i.name)} ${isNew(i) ? `<span class="chip new" title="It started with Windows in the last 7 days">New</span> ` : ""}<span class="chip ${VERDICT_CLASS[i.verdict] ?? ""}">${h(i.verdict)}</span>${i.allUsers ? ` <span class="chip">Everyone on this PC · needs admin</span>` : ""}</div>
+      <div><div class="nm">${h(i.name)} ${isNew(i) ? `<span class="chip new" title="It started with Windows in the last 7 days">New</span> ` : ""}<span class="chip ${VERDICT_CLASS[i.verdict] ?? ""}">${h(i.verdict)}</span>${ST_TYPE[i.type] ? ` <span class="chip">${ST_TYPE[i.type]}</span>` : ""}${i.allUsers && !ST_TYPE[i.type] ? ` <span class="chip">Everyone on this PC · needs admin</span>` : ""}</div>
         <div class="meta">${h(i.what)}. ${h(i.why)}</div>
+        ${!canFlip(i) && i.cantWhy ? `<div class="meta st-cant">${h(i.cantWhy)}</div>` : ""}${canFlip(i) && i.cantWhy ? `<div class="meta">${h(i.cantWhy)}</div>` : ""}
         <div class="pathline" title="${h(i.command)}">${h(i.publisher ? i.publisher + " · " : "")}${h(i.command)}</div></div>
-      <div class="side-r"><input type="checkbox" class="switch st-sw ${st.pending[i.id] !== undefined ? "changed" : ""}" data-id="${attr(i.id)}" ${want ? "checked" : ""} title="${want ? "Starts with Windows" : "Switched off"}"></div></li>`;
+      <div class="side-r"><input type="checkbox" class="switch st-sw ${st.pending[i.id] !== undefined ? "changed" : ""}" data-id="${attr(i.id)}" ${want ? "checked" : ""} ${canFlip(i) ? "" : "disabled"} title="${!canFlip(i) ? "PitStop can't change this one" : want ? "Starts with Windows" : "Switched off"}"></div></li>`;
   };
   body.innerHTML = `${fresh ? `<div class="card st-newnote"><p>${fresh === 1 ? "1 app" : `${fresh} apps`} started with Windows in the last week, marked New. PitStop hasn't switched anything off: look at ${fresh === 1 ? "it" : "them"} and decide.</p></div>` : ""}
     <div class="card"><div class="card-h"><h2>Starts with Windows <span class="muted small">(${on.length})</span></h2></div><ul class="rows">${on.map(row).join("")}</ul></div>
     ${off.length ? `<div class="card"><div class="card-h"><h2>Switched off <span class="muted small">(${off.length})</span></h2></div><ul class="rows">${off.map(row).join("")}</ul></div>` : ""}
+    ${st.reading ? `<div class="card"><p class="muted">Still reading scheduled tasks and Store apps…</p></div>` : ""}
+    ${!st.reading && st.slow ? `<div class="card"><p class="muted">Windows took too long to list scheduled tasks, so some may be missing. Look again later.</p></div>` : ""}
+    ${!st.reading && st.hidden > 0 ? `<p class="muted small st-hidden">${st.hidden === 1 ? "1 Windows task also runs" : `${st.hidden} Windows tasks also run`} at sign-in or start-up. ${st.hidden === 1 ? "It's" : "They're"} part of Windows, so ${st.hidden === 1 ? "it's" : "they're"} not listed.</p>` : ""}
     <div class="bar-actions"><span class="what" id="stWhat"></span><button class="btn ghost" id="stReset">Clear</button><button class="btn" id="stApply"></button></div>`;
   body.querySelectorAll(".st-sw").forEach(sw => sw.onchange = () => {
     const item = st.items.find(i => i.id === sw.dataset.id);
+    if (!item || !canFlip(item)) { sw.checked = item?.enabled ?? false; return; }
     if (sw.checked === item.enabled) delete st.pending[item.id]; else st.pending[item.id] = sw.checked;
     renderStartup();
   });
@@ -196,14 +203,16 @@ function renderStartup() {
   $("stReset").onclick = () => { st.pending = {}; renderStartup(); };
   $("stApply").onclick = async () => {
     const name = id => st.items.find(i => i.id === id)?.name ?? id;
-    const admin = [...offs, ...ons].some(id => st.items.find(i => i.id === id)?.allUsers);
+    const admin = [...offs, ...ons].some(id => { const i = st.items.find(x => x.id === id); return i?.allUsers && !ST_TYPE[i.type]; });
+    const careful = offs.map(id => st.items.find(i => i.id === id)).filter(i => i && typeof i.careful === "string" && i.careful);
     if (!await confirmBox("Change startup apps?", `${offs.length ? `<p>Stop these starting with Windows:</p>${listHtml(offs.map(name))}` : ""}
+      ${careful.length ? `<div class="st-careful">${careful.map(i => `<p><b>${h(i.name)}:</b> ${h(i.careful)}</p>`).join("")}</div>` : ""}
       ${ons.length ? `<p>Start these with Windows again:</p>${listHtml(ons.map(name))}` : ""}
       <p>Nothing is uninstalled or deleted. It's the same switch Task Manager uses, and you can undo it in History.</p>
       ${admin ? "<p><b>Windows will ask for admin rights</b> for apps that start for everyone on this PC.</p>" : ""}`, "Apply")) return;
     busy(body, "Changing startup apps…");
     st.queue = []; if (offs.length) st.queue.push({ ids: offs, on: false }); if (ons.length) st.queue.push({ ids: ons, on: true });
-    st.problems = []; st.pending = {};
+    st.problems = []; st.pending = {}; st.applying = true;
     host("st.set", st.queue.shift());
   };
 }
@@ -646,11 +655,18 @@ window.PitStopScreens = {
       case "gm.state": gm.apps = m.apps; gm.active = m.active; gm.force = m.force; renderGame(); break;
       case "gm.done": gm.outcomes = m.outcomes; gm.active = m.active; gm.apps = []; renderGame(); if (!m.active) host("gm.load"); break;
       case "gm.stopped": toast(m.note, !m.ok); gm.outcomes = null; gm.active = null; host("gm.load"); break;
-      case "st.list": st.items = m.items; st.newIds = Array.isArray(m.newIds) ? m.newIds : []; st.pending = {}; renderStartup(); break;
+      case "st.list":
+        st.items = Array.isArray(m.items) ? m.items : []; st.newIds = Array.isArray(m.newIds) ? m.newIds : [];
+        st.reading = m.reading === true; st.hidden = typeof m.hidden === "number" ? m.hidden : 0; st.slow = m.slow === true;
+        // the full list arriving while switches are flipped keeps what was flipped (only for entries still there and still different)
+        if (!st.reading) st.pending = Object.fromEntries(Object.entries(st.pending).filter(([k, v]) => st.items.some(i => i.id === k && canFlip(i) && i.enabled !== v)));
+        else st.pending = {};
+        if (!st.applying) renderStartup(); break;
       case "st.done":
-        st.items = m.items; if (Array.isArray(m.newIds)) st.newIds = m.newIds; st.problems.push(...m.problems);
+        st.items = m.items; if (Array.isArray(m.newIds)) st.newIds = m.newIds;
+        if (typeof m.hidden === "number") st.hidden = m.hidden; st.slow = m.slow === true; st.problems.push(...m.problems);
         if (st.queue.length) { host("st.set", st.queue.shift()); break; }
-        renderStartup(); toast(st.problems.length ? st.problems.join(" ") : "Done. You can undo this in History.", st.problems.length > 0); break;
+        st.applying = false; renderStartup(); toast(st.problems.length ? st.problems.join(" ") : "Done. You can undo this in History.", st.problems.length > 0); break;
       case "cl.progress": cl.pct = m.pct; cl.step = m.text; if (cl.tab === "files") updateRing(); break;
       case "cl.list": cl.items = m.items; cl.folders = m.folders; cl.days = m.days; cl.picked = new Set(); cl.expanded = {}; cl.scanned = true; cl.scanning = false; renderCleanupAll(); break;
       case "cl.folders": cl.folders = m.folders; cl.showOptions = true; renderCleanupAll(); break;
@@ -724,7 +740,7 @@ window.PitStopScreens = {
           case "ap.remove": removing = null; if ($("rmBar")) $("rmBar").hidden = true; break;
           case "gm.load": case "gm.start": case "gm.stop": gm.outcomes = null; renderGame(); break;
           case "gr.list": case "gr.delete": gm.reports = gm.reports || []; renderReports(); break;
-          case "st.load": case "st.set": st.queue = []; st.pending = {}; renderStartup(); break;
+          case "st.load": case "st.set": st.queue = []; st.pending = {}; st.applying = false; renderStartup(); break;
           case "hi.undo": case "hi.undoAll": host("hi.load"); break;
           case "lf.find": closeLeftovers(); break;
           case "lf.clean": if (lf.id) openLeftovers(lf.id); break;

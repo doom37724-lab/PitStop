@@ -78,6 +78,15 @@
     // ---- Startup: switch off the made-up entry ----
     await go("startup");
     await until(() => document.querySelector(".st-sw"), 20000, "startup list");
+    await until(() => !/Still reading/.test(el("stBody").textContent), 20000, "full startup list (scheduled tasks and Store apps)");
+    // the made-up scheduled task (for this account only) is listed as a scheduled task; it's never switched here
+    const task = [...document.querySelectorAll(".st-sw")].find(s => s.dataset.id === "Task|\\PitStopTest-UI-Task");
+    if (task) {
+      if (!/Scheduled task/.test(task.closest("li").textContent)) throw new Error("made-up scheduled task not marked as a scheduled task");
+      if (task.closest(".st-new")) throw new Error("a scheduled task was marked New the first time after the update");
+      task.closest("li").scrollIntoView(); await shot("06b-startup-task");
+      log("scheduled tasks: made-up task listed, " + (/Windows tasks also run/.test(el("stBody").textContent) ? "Windows' own tasks counted" : "no Windows task count shown"));
+    } else log("scheduled tasks: made-up task NOT listed (see the PowerShell log if it was skipped)");
     const sw = [...document.querySelectorAll(".st-sw")].find(s => s.dataset.id.startsWith("UserRun|PitStopTest-UI"));
     if (!sw) throw new Error("test startup entry not listed");
     // the made-up entry wasn't in the known list the test prepared: it's marked New, and nothing was switched off

@@ -7,7 +7,19 @@ public enum StartupSource { UserRun, MachineRun, MachineRun32, UserFolder, Commo
 
 public sealed record StartupItem(
     string Id, string Name, string Command, string Where, bool Enabled, bool AllUsers,
-    string? Publisher, string What, string Verdict, string Why, string? FilePath);
+    string? Publisher, string What, string Verdict, string Why, string? FilePath)
+{
+    /// <summary>"app" (Run lists and Startup folders), "task" (a scheduled task) or "store" (a Store app).</summary>
+    public string Type { get; init; } = "app";
+    /// <summary>False when PitStop only shows it (admin rights needed, kept by your organization...); CantWhy says why.</summary>
+    public bool CanSwitch { get; init; } = true;
+    public string? CantWhy { get; init; }
+    /// <summary>A plain warning shown before it's switched off (security, driver-helper and backup programs).</summary>
+    public string? Careful { get; init; }
+}
+
+/// <summary>The whole startup list: what was read, which places were read completely, Windows' own hidden tasks, and whether reading ran out of time.</summary>
+public sealed record StartupList(List<StartupItem> Items, List<string> KindsRead, int WindowsTasksHidden, bool TimedOut, bool ExtrasRead);
 
 /// <summary>One registry write. Bytes null = delete the value. Used directly, or by the admin helper for all-users entries.</summary>
 public sealed record RegWrite(bool Machine, string Key, string Name, byte[]? Bytes);
@@ -48,6 +60,74 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
 
     public List<StartupItem> List() => Read().items;
 
+    /// <summary>The scheduled tasks and Store apps (the tests give made-up ones).</summary>
+    public IStartupExtras Extras { get; init; } = new WindowsStartupExtras();
+    /// <summary>The Run lists and Startup folders (the tests give made-up ones; on a PC this is <see cref="Read"/>).</summary>
+    public Func<(List<StartupItem> items, List<string> kindsRead)>? ReadClassic { get; init; }
+    public string WindowsDir { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+    public string ProgramFilesDir { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+    /// <summary>The extra entries as the owner last saw them: a switch is only flipped when it's still exactly like that.</summary>
+    readonly Dictionary<string, (string print, string name)> _listed = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, bool> _onByDefault = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Everything: the Run lists and Startup folders, then scheduled tasks and Store apps that run at sign-in or start-up.
+    /// Reading tasks has a time limit; what didn't come in time isn't shown (and its place isn't counted as read).
+    /// </summary>
+    public StartupList ReadAll(CancellationToken ct = default)
+    {
+        var (items, kinds) = (ReadClassic ?? Read)();
+        ExtrasRead extra;
+        try { extra = Extras.Read(ct); }
+        catch (Exception e) when (e is not OutOfMemoryException) { ErrorLog.Shared.Add("reading scheduled tasks and Store apps", e); extra = new([], [], false, false, false); }
+        int hidden = 0;
+        var more = new List<StartupItem>();
+        lock (_listed)
+        {
+            foreach (var t in extra.Tasks)
+            {
+                if (StartupExtras.IsWindowsOwn(t, WindowsDir, ProgramFilesDir)) { hidden++; continue; }
+                var item = MakeTask(t);
+                _listed[item.Id] = (StartupExtras.Print(t), item.Name);
+                more.Add(item);
+            }
+            foreach (var a in extra.StoreApps)
+            {
+                var item = MakeStore(a);
+                _listed[item.Id] = (StartupExtras.Print(a), item.Name);
+                _onByDefault[item.Id] = a.OnByDefault;
+                more.Add(item);
+            }
+        }
+        if (extra.TasksRead) kinds.Add(StartupExtras.TaskKind);
+        if (extra.StoreAppsRead) kinds.Add(StartupExtras.StoreKind);
+        var all = items.Concat(more).OrderBy(i => !i.Enabled).ThenBy(i => Order(i.Verdict)).ThenBy(i => i.Name).ToList();
+        return new(all, kinds, hidden, extra.TimedOut, extra.TasksRead && extra.StoreAppsRead);
+    }
+
+    StartupItem MakeTask(RawTask t)
+    {
+        var exe = StartupExtras.Expand(t.ExePath, WindowsDir, ProgramFilesDir);
+        string? publisher = null; string? desc = null;
+        if (exe is not null && Path.IsPathFullyQualified(exe) && File.Exists(exe))
+            try { var vi = FileVersionInfo.GetVersionInfo(exe); publisher = vi.CompanyName?.Trim(); desc = vi.FileDescription?.Trim(); } catch { }
+        string name = StartupWatch.Clean(!string.IsNullOrEmpty(desc) && desc.Length <= 40 ? desc : t.Name);
+        var (what, verdict, why) = StartupKnowledge.Lookup(exe is null ? t.Name : Path.GetFileNameWithoutExtension(exe), t.Name, publisher);
+        var cant = StartupExtras.NeedsAdmin(t);
+        string when = t.AtSignIn ? "at sign-in" : "when the PC starts";
+        string command = exe is null ? (t.ComHandler ? "A built-in Windows handler" : "No program") : (exe + (string.IsNullOrWhiteSpace(t.Arguments) ? "" : " " + t.Arguments));
+        return new StartupItem($"{StartupExtras.TaskKind}|{t.Path}", name, command, $"Scheduled task, {when}", t.Enabled, !t.IsYours, publisher, what, verdict, why, exe)
+        { Type = "task", CanSwitch = cant is null, CantWhy = cant, Careful = StartupExtras.Careful(t.Name, publisher, exe) };
+    }
+
+    StartupItem MakeStore(RawStoreTask a)
+    {
+        var (on, canSwitch, why) = StartupExtras.StoreSwitch(a.State, a.OnByDefault);
+        var (what, verdict, whyItIs) = StartupKnowledge.Lookup(a.Exe is null ? a.Name : Path.GetFileNameWithoutExtension(a.Exe), a.Name, a.Publisher);
+        return new StartupItem(StartupExtras.StoreId(a), a.Name, a.Exe ?? a.Name, "Store app", on, false, a.Publisher, what, verdict, whyItIs, a.Exe)
+        { Type = "store", CanSwitch = canSwitch, CantWhy = why, Careful = StartupExtras.Careful(a.Name, a.Publisher, a.Exe) };
+    }
+
     /// <summary>
     /// The list, plus which places could be read completely. A place that can't be read (no permission, a broken folder) is
     /// left out instead of stopping the whole list, and the "New at startup" note never calls its entries gone.
@@ -60,7 +140,7 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         {
             var found = new List<StartupItem>();
             try { read(found); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or PlatformNotSupportedException) { return; }
             items.AddRange(found);
             kinds.Add(src.ToString());
         }
@@ -108,7 +188,8 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         var key = file is null ? valueName : Path.GetFileNameWithoutExtension(file);
         var (what, verdict, why) = StartupKnowledge.Lookup(key, valueName, publisher);
         string name = !string.IsNullOrEmpty(desc) && desc.Length <= 40 ? desc : valueName;
-        return new StartupItem($"{src}|{valueName}", name, command, where, IsEnabled(approved), machine, publisher, what, verdict, why, file);
+        return new StartupItem($"{src}|{valueName}", name, command, where, IsEnabled(approved), machine, publisher, what, verdict, why, file)
+        { Careful = StartupExtras.Careful(valueName, publisher, file) };
     }
 
     static byte[]? ReadApproved(bool machine, string key, string name)
@@ -117,7 +198,12 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         return k?.GetValue(name) as byte[];
     }
 
-    sealed record UndoData(string Id, string Name, bool Machine, string ApprovedKey, string ValueName, byte[]? Previous);
+    /// <summary>
+    /// What to put back. Run lists and Startup folders: the on/off bytes (Previous). Scheduled tasks and Store apps (Extra set):
+    /// the task's own switch (PrevOn), or the Store app's switch value (PrevState, null = there was none).
+    /// </summary>
+    sealed record UndoData(string Id, string Name, bool Machine, string ApprovedKey, string ValueName, byte[]? Previous,
+        string? Extra = null, string? ExtraKey = null, bool? PrevOn = null, int? PrevState = null);
 
     public (Change change, List<string> problems) TurnOff(IReadOnlyCollection<string> ids) => Set(ids, on: false);
     public (Change change, List<string> problems) TurnOn(IReadOnlyCollection<string> ids) => Set(ids, on: true);
@@ -128,23 +214,29 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     /// <summary>Turn the picked entries off (or on). Recorded in the history first; all-users entries ask Windows for admin rights once.</summary>
     (Change change, List<string> problems) Set(IReadOnlyCollection<string> ids, bool on)
     {
-        var all = List().Where(i => ids.Contains(i.Id) && i.Enabled != on).ToList();
+        bool IsExtra(string id) => id.StartsWith(StartupExtras.TaskKind + "|", StringComparison.Ordinal) || id.StartsWith(StartupExtras.StoreKind + "|", StringComparison.Ordinal);
+        var problems = new List<string>();
+        var extras = PlanExtras(ids.Where(IsExtra).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), on, problems);
+        var classic = ids.Where(i => !IsExtra(i)).ToList();
+        var all = classic.Count == 0 ? [] : List().Where(i => classic.Contains(i.Id) && i.Enabled != on).ToList();
         var plan = all.Select(i =>
         {
             var src = Enum.Parse<StartupSource>(i.Id.Split('|')[0]);
             var (machine, approvedKey, _) = Info(src);
             var valueName = i.Id[(i.Id.IndexOf('|') + 1)..];
             return new UndoData(i.Id, i.Name, machine, approvedKey, valueName, ReadApproved(machine, approvedKey, valueName));
-        }).ToList();
+        }).Concat(extras).ToList();
+        // written to History before anything changes
         var change = history.Begin(ChangeKind, $"Turned {(on ? "on" : "off")} {Plural(plan.Count)} at startup", plan.Select(p => p.Name), plan);
 
         var now = DateTime.Now;
-        var problems = new List<string>();
         byte[] Bytes() => on ? EnabledBytes() : DisabledBytes(now);
-        var userWrites = plan.Where(p => !p.Machine).Select(p => new RegWrite(false, p.ApprovedKey, p.ValueName, Bytes())).ToList();
-        var adminWrites = plan.Where(p => p.Machine).Select(p => new RegWrite(true, p.ApprovedKey, p.ValueName, Bytes())).ToList();
-        var (okUser, errUser) = Apply(userWrites);
+        var userWrites = plan.Where(p => p.Extra is null && !p.Machine).Select(p => new RegWrite(false, p.ApprovedKey, p.ValueName, Bytes())).ToList();
+        var adminWrites = plan.Where(p => p.Extra is null && p.Machine).Select(p => new RegWrite(true, p.ApprovedKey, p.ValueName, Bytes())).ToList();
+        var (okUser, errUser) = userWrites.Count > 0 ? Apply(userWrites) : (true, null);
         if (!okUser) problems.Add(errUser ?? "Couldn't change your startup apps.");
+        foreach (var p in plan.Where(p => p.Extra is not null))
+            if (SetExtra(p, on) is { } err) problems.Add(err);
         if (adminWrites.Count > 0)
         {
             var (okAdmin, errAdmin) = runAsAdmin(adminWrites);
@@ -152,7 +244,7 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         }
 
         // what really changed = entries that now read the way we wanted
-        var done = plan.Where(p => IsEnabled(ReadApproved(p.Machine, p.ApprovedKey, p.ValueName)) == on).ToList();
+        var done = plan.Where(p => IsOnNow(p) == on).ToList();
         var state = done.Count == plan.Count ? ChangeState.Done : done.Count == 0 ? ChangeState.Failed : ChangeState.PartlyDone;
         change = history.Finish(change.Id, state, problems.Count == 0 ? null : string.Join(" ", problems), done);
         return (change, problems);
@@ -162,14 +254,113 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     public (bool ok, string note) Undo(Change c)
     {
         var data = History.Read<List<UndoData>>(c);
-        var writes = data.Select(d => new RegWrite(d.Machine, d.ApprovedKey, d.ValueName, d.Previous)).ToList();
-        var (okU, errU) = Apply(writes.Where(w => !w.Machine).ToList());
+        var writes = data.Where(d => d.Extra is null).Select(d => new RegWrite(d.Machine, d.ApprovedKey, d.ValueName, d.Previous)).ToList();
+        var user = writes.Where(w => !w.Machine).ToList();
+        var (okU, errU) = user.Count > 0 ? Apply(user) : (true, null);
         var machine = writes.Where(w => w.Machine).ToList();
         var (okM, errM) = machine.Count > 0 ? runAsAdmin(machine) : (true, null);
-        var back = data.Where(d => IsEnabled(ReadApproved(d.Machine, d.ApprovedKey, d.ValueName)) == IsEnabled(d.Previous)).Select(d => d.Name).ToList();
+        var errX = data.Where(d => d.Extra is not null).Select(PutBack).Where(e => e is not null).ToList();
+        var back = data.Where(d => d.Extra is null ? IsEnabled(ReadApproved(d.Machine, d.ApprovedKey, d.ValueName)) == IsEnabled(d.Previous) : IsBack(d)).Select(d => d.Name).ToList();
         bool ok = okU && okM && back.Count == data.Count;
-        return (ok, ok ? $"Put back as before: {string.Join(", ", back)}." : string.Join(" ", new[] { errU, errM, $"Put back {back.Count} of {data.Count}." }.Where(s => s is not null)));
+        return (ok, ok ? $"Put back as before: {string.Join(", ", back)}." : string.Join(" ", new[] { errU, errM }.Concat(errX).Append($"Put back {back.Count} of {data.Count}.").Where(s => s is not null)));
     }
+
+    // ---------- scheduled tasks and Store apps ----------
+
+    /// <summary>
+    /// Checks each picked task or Store app against what the owner saw: still there, unchanged, allowed to be switched.
+    /// Anything that changed since the list was read is left alone with a note, never switched.
+    /// </summary>
+    List<UndoData> PlanExtras(List<string> ids, bool on, List<string> problems)
+    {
+        var plan = new List<UndoData>();
+        foreach (var id in ids)
+        {
+            (string print, string name) seen;
+            lock (_listed) if (!_listed.TryGetValue(id, out seen)) { problems.Add("Something you picked wasn't in PitStop's last look, so PitStop left it alone. Look again."); continue; }
+            int bar = id.IndexOf('|');
+            string kind = id[..bar], key = id[(bar + 1)..];
+            try
+            {
+                if (kind == StartupExtras.TaskKind)
+                {
+                    var t = Extras.Task(key);
+                    if (t is null) { problems.Add($"{seen.name} is gone, so there was nothing to change."); continue; }
+                    if (StartupExtras.Print(t) != seen.print) { problems.Add($"{seen.name} changed since PitStop read the list, so PitStop left it alone. Look again to see it as it is now."); continue; }
+                    if (StartupExtras.NeedsAdmin(t) is { } why) { problems.Add($"{seen.name}: {why}"); continue; }
+                    if (t.Enabled == on) continue;
+                    plan.Add(new UndoData(id, seen.name, false, "", "", null, kind, key, PrevOn: t.Enabled));
+                }
+                else
+                {
+                    int bang = key.LastIndexOf('!');
+                    if (bang <= 0) continue;
+                    string family = key[..bang], task = key[(bang + 1)..];
+                    var state = Extras.StoreState(family, task);
+                    if (StartupExtras.Print(state, OnByDefault(id)) != seen.print) { problems.Add($"{seen.name} changed since PitStop read the list, so PitStop left it alone. Look again to see it as it is now."); continue; }
+                    var (isOn, canSwitch, why) = StartupExtras.StoreSwitch(state, OnByDefault(id));
+                    if (!canSwitch) { problems.Add($"{seen.name}: {why}"); continue; }
+                    if (isOn == on) continue;
+                    plan.Add(new UndoData(id, seen.name, false, "", "", null, kind, key, PrevState: state));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or System.Runtime.InteropServices.COMException)
+            { problems.Add($"PitStop couldn't read {seen.name} again, so it left it alone."); }
+        }
+        return plan;
+    }
+
+    bool OnByDefault(string id) { lock (_listed) return _onByDefault.TryGetValue(id, out var d) && d; }
+
+    string? SetExtra(UndoData p, bool on)
+    {
+        try
+        {
+            if (p.Extra == StartupExtras.TaskKind) Extras.SetTaskEnabled(p.ExtraKey!, on);
+            else { var (f, t) = SplitStore(p.ExtraKey!); Extras.SetStoreState(f, t, StartupExtras.StoreValue(on)); }
+            return null;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Runtime.InteropServices.COMException or IOException or System.Security.SecurityException or ArgumentException)
+        { return $"Windows didn't let PitStop change {p.Name}, so it stays as it was."; }
+    }
+
+    string? PutBack(UndoData d)
+    {
+        try
+        {
+            if (d.Extra == StartupExtras.TaskKind) { if (d.PrevOn is { } was) Extras.SetTaskEnabled(d.ExtraKey!, was); }
+            else { var (f, t) = SplitStore(d.ExtraKey!); Extras.SetStoreState(f, t, d.PrevState); }
+            return null;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Runtime.InteropServices.COMException or IOException or System.Security.SecurityException or ArgumentException)
+        { return $"Windows didn't let PitStop put {d.Name} back."; }
+    }
+
+    /// <summary>On or off now, or null when it can't be read (then it doesn't count as done).</summary>
+    bool? IsOnNow(UndoData p)
+    {
+        if (p.Extra is null) return IsEnabled(ReadApproved(p.Machine, p.ApprovedKey, p.ValueName));
+        try
+        {
+            if (p.Extra == StartupExtras.TaskKind) return Extras.Task(p.ExtraKey!)?.Enabled;
+            var (f, t) = SplitStore(p.ExtraKey!);
+            return StartupExtras.StoreSwitch(Extras.StoreState(f, t), OnByDefault(p.Id)).on;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { return null; }
+    }
+
+    bool IsBack(UndoData d)
+    {
+        try
+        {
+            if (d.Extra == StartupExtras.TaskKind) return Extras.Task(d.ExtraKey!)?.Enabled == d.PrevOn;
+            var (f, t) = SplitStore(d.ExtraKey!);
+            return Extras.StoreState(f, t) == d.PrevState;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { return false; }
+    }
+
+    static (string family, string task) SplitStore(string key) { int bang = key.LastIndexOf('!'); return (key[..bang], key[(bang + 1)..]); }
 
     /// <summary>
     /// The admin helper only ever writes Windows' startup on/off switches: anything else is refused,

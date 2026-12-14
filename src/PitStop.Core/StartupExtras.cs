@@ -1,0 +1,367 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Xml;
+using Microsoft.Win32;
+
+namespace PitStop.Core;
+
+/// <summary>A scheduled task as Windows' Task Scheduler gives it. Only what PitStop needs to show and judge it.</summary>
+public sealed record RawTask(
+    string Path, string Name, bool Enabled, bool AtSignIn, bool AtBoot, string? Author, string? ExePath, string? Arguments,
+    bool ComHandler, string? UserId, bool RunHighest, bool IsYours, bool ForGroup, string Xml);
+
+/// <summary>
+/// A Store app's startup task: its package family, the task's id from the app's manifest, and the switch Windows keeps for it
+/// (State: null = the app never changed it, 0 = the app keeps it off, 1 = turned off by you in Windows Settings or Task Manager,
+/// 2 = on, 3 = kept off by your organization, 4 = kept on by your organization).
+/// </summary>
+public sealed record RawStoreTask(string Family, string TaskId, string Name, string? Publisher, int? State, bool OnByDefault, string? Exe);
+
+/// <summary>What the extra places hold this time, and which of them were read completely.</summary>
+public sealed record ExtrasRead(List<RawTask> Tasks, List<RawStoreTask> StoreApps, bool TasksRead, bool StoreAppsRead, bool TimedOut);
+
+/// <summary>
+/// The scheduled tasks and Store apps that run at sign-in or start-up. Reading and the two switches are behind this, so the
+/// tests use made-up ones and never touch the real Task Scheduler or the registry.
+/// </summary>
+public interface IStartupExtras
+{
+    ExtrasRead Read(CancellationToken ct);
+    /// <summary>The task as it is now, or null when it's gone.</summary>
+    RawTask? Task(string path);
+    /// <summary>Uses only the task's own on/off switch. Never deletes or edits the task.</summary>
+    void SetTaskEnabled(string path, bool on);
+    /// <summary>The Store app's switch as it is now (null = no value).</summary>
+    int? StoreState(string family, string taskId);
+    /// <summary>Writes the Store app's own switch (null = take the value away, as it was before).</summary>
+    void SetStoreState(string family, string taskId, int? state);
+}
+
+/// <summary>The rules for the extra entries: what's Windows' own, what needs admin rights, what each Store state means.</summary>
+public static class StartupExtras
+{
+    public const string TaskKind = "Task", StoreKind = "StoreApp";
+    public static readonly TimeSpan ReadLimit = TimeSpan.FromSeconds(8);
+
+    public static string TaskId(RawTask t) => $"{TaskKind}|{t.Path}";
+    public static string StoreId(RawStoreTask s) => $"{StoreKind}|{s.Family}!{s.TaskId}";
+
+    /// <summary>
+    /// Windows' own tasks are hidden, with one count line. The folder alone doesn't decide it (anything can put a task in
+    /// \Microsoft\Windows\): the task must be in Microsoft's folder AND run a Windows part (a built-in handler, or a program
+    /// inside the Windows folder or Windows' own security folders), AND not be written by someone else.
+    /// </summary>
+    public static bool IsWindowsOwn(RawTask t, string windowsDir, string programFiles)
+    {
+        if (!t.Path.StartsWith(@"\Microsoft\Windows\", StringComparison.OrdinalIgnoreCase)) return false;
+        if (t.Author is { Length: > 0 } a && !LooksMicrosoft(a)) return false;
+        if (t.ComHandler && t.ExePath is null) return true;
+        var exe = Expand(t.ExePath, windowsDir, programFiles);
+        if (exe is null) return false;
+        if (exe.Contains("..", StringComparison.Ordinal)) return false;
+        string[] own = [Slash(windowsDir), Slash(System.IO.Path.Combine(programFiles, "Windows Defender")),
+            Slash(System.IO.Path.Combine(programFiles, "Windows Defender Advanced Threat Protection"))];
+        // a bare program name counts only for Windows' own well-known programs (another name could be found in a folder anyone can write to)
+        bool ownExe = !exe.Contains('\\') && !exe.Contains('/')
+            ? BareWindowsPrograms.Contains(System.IO.Path.GetFileNameWithoutExtension(exe))
+            : own.Any(o => exe.StartsWith(o, StringComparison.OrdinalIgnoreCase));
+        return ownExe && !ArgumentsReachOut(t.Arguments, own);
+    }
+
+    static readonly HashSet<string> BareWindowsPrograms = new(StringComparer.OrdinalIgnoreCase)
+    { "rundll32", "svchost", "taskhostw", "sc", "schtasks", "wermgr", "compattelrunner", "defrag", "cleanmgr", "sdclt", "dism", "wsqmcons", "lpremove", "bthudtask" };
+
+    /// <summary>
+    /// A Windows program that's told to run something from elsewhere (like cmd.exe with a file in a user folder) isn't Windows' own:
+    /// any full path in the arguments must be inside Windows' own folders, and user-folder shortcuts like %APPDATA% count as elsewhere.
+    /// </summary>
+    static bool ArgumentsReachOut(string? args, string[] own)
+    {
+        if (string.IsNullOrWhiteSpace(args)) return false;
+        foreach (var v in new[] { "%appdata%", "%localappdata%", "%userprofile%", "%temp%", "%tmp%", "%public%", "%programdata%", "%homepath%", "%onedrive%", "\\\\" })
+            if (args.Contains(v, StringComparison.OrdinalIgnoreCase)) return true;
+        if (args.Contains("..", StringComparison.Ordinal)) return true;
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(args, @"[A-Za-z]:[\\/][^""\s,;]*"))
+            if (!own.Any(o => m.Value.Replace('/', '\\').StartsWith(o, StringComparison.OrdinalIgnoreCase))) return true;
+        return false;
+    }
+
+    static bool LooksMicrosoft(string author) =>
+        author.Contains("Microsoft", StringComparison.OrdinalIgnoreCase) || author.StartsWith("$(@%SystemRoot%", StringComparison.OrdinalIgnoreCase)
+        || author.StartsWith("$(@%windir%", StringComparison.OrdinalIgnoreCase);
+
+    static string Slash(string d) => d.TrimEnd('\\', '/') + "\\";
+
+    /// <summary>%windir%, %SystemRoot% and %ProgramFiles% put in by hand (tests give made-up folders), quotes taken off.</summary>
+    public static string? Expand(string? path, string windowsDir, string programFiles)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        var p = path.Trim().Trim('"');
+        foreach (var (v, to) in new[] { ("%windir%", windowsDir), ("%SystemRoot%", windowsDir), ("%ProgramFiles%", programFiles) })
+            if (p.StartsWith(v, StringComparison.OrdinalIgnoreCase)) p = to.TrimEnd('\\') + p[v.Length..];
+        return p.Replace('/', '\\');
+    }
+
+    /// <summary>Why a task can't be switched without admin rights (PitStop asks for no new admin job), or null when it can.</summary>
+    public static string? NeedsAdmin(RawTask t)
+    {
+        if (t.ForGroup) return "It runs for a group of users, so changing it needs admin rights. PitStop only looks at it.";
+        if (!t.IsYours) return "It runs as another account (like the system), so changing it needs admin rights. PitStop only looks at it.";
+        if (t.RunHighest) return "It runs with admin rights, so changing it needs admin rights too. PitStop only looks at it.";
+        return null;
+    }
+
+    /// <summary>On or off, whether PitStop may flip it, and why not, from the switch Windows keeps for a Store app.</summary>
+    public static (bool on, bool canSwitch, string? why) StoreSwitch(int? state, bool onByDefault) => state switch
+    {
+        null => (onByDefault, onByDefault, onByDefault ? null : "The app keeps this off until you turn it on in the app itself."),
+        0 => (false, false, "The app keeps this off until you turn it on in the app itself."),
+        1 => (false, true, "Switched off by you in Windows Settings or Task Manager."),
+        2 => (true, true, null),
+        3 => (false, false, "Your organization keeps this off, so it can't be changed here."),
+        4 => (true, false, "Your organization keeps this on, so it can't be changed here."),
+        _ => (false, false, "Windows marks this in a way PitStop doesn't know, so PitStop leaves it alone."),
+    };
+
+    /// <summary>The value Task Manager writes: 1 = off (by you), 2 = on.</summary>
+    public static int StoreValue(bool on) => on ? 2 : 1;
+
+    static readonly string[] SecurityWords = ["antivirus", "anti-virus", "defender", "security", "malware", "firewall", "norton", "mcafee", "avast", "avg ", "bitdefender", "kaspersky", "eset", "sophos", "malwarebytes", "trend micro", "webroot", "crowdstrike", "sentinel"];
+    static readonly string[] DriverWords = ["driver", "realtek", "nvidia", "amd ", "radeon", "intel", "synaptics", "elan", "audio", "bluetooth", "touchpad", "logitech", "razer", "corsair", "steelseries", "wacom", "hotkey", "fn key"];
+    static readonly string[] BackupWords = ["backup", "back up", "onedrive", "dropbox", "google drive", "icloud", "sync", "acronis", "veeam", "carbonite", "backblaze", "macrium", "file history"];
+
+    /// <summary>A plain warning before switching off security, driver-helper and backup programs, or null.</summary>
+    public static string? Careful(string? name, string? publisher, string? file)
+    {
+        var text = $" {name} {publisher} {System.IO.Path.GetFileNameWithoutExtension(file ?? "")} ".ToLowerInvariant();
+        if (SecurityWords.Any(text.Contains))
+            return "This looks like a security program. If it's switched off at startup, it may not protect your PC until you open it.";
+        if (BackupWords.Any(text.Contains))
+            return "This looks like a backup or sync program. If it's switched off at startup, your files won't be backed up or synced until you open it.";
+        if (DriverWords.Any(text.Contains))
+            return "This looks like a helper for a driver or device (sound, graphics, touchpad, keys). Some buttons or settings may stop working until you open it.";
+        return null;
+    }
+
+    /// <summary>A short fingerprint of what was read, to tell when it changed before a switch is flipped.</summary>
+    public static string Print(params object?[] parts)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\u001f", parts.Select(p => p?.ToString() ?? "\u0000"))));
+        return Convert.ToHexString(bytes, 0, 12);
+    }
+
+    public static string Print(RawTask t) => Print(t.Enabled, t.Xml);
+    public static string Print(RawStoreTask s) => Print(s.State, s.OnByDefault);
+}
+
+/// <summary>
+/// The real places: Windows' Task Scheduler (through its own scripting interface, late bound, so no package is added) and the
+/// registry keys Windows keeps for Store apps' startup tasks (the same ones Task Manager and Windows Settings use).
+/// </summary>
+public sealed class WindowsStartupExtras : IStartupExtras
+{
+    const string StoreStates = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
+    const string Packages = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    const int TriggerBoot = 8, TriggerLogon = 9, ActionExec = 0, ActionCom = 5, RunLevelHighest = 1;
+    const int MaxTasks = 5000, MaxStore = 500;
+
+    public ExtrasRead Read(CancellationToken ct)
+    {
+        var tasks = new List<RawTask>(); var store = new List<RawStoreTask>();
+        bool tasksRead = false, storeRead = false;
+        // not disposed: the reading may still be finishing after the time limit, and the timer is let go when it fires
+        var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(StartupExtras.ReadLimit);
+        var work = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { ReadTasks(tasks, limit.Token); tasksRead = !limit.IsCancellationRequested; }
+            catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidCastException or IOException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or OperationCanceledException) { }
+        });
+        try { ReadStore(store, limit.Token); storeRead = !limit.IsCancellationRequested; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or XmlException) { }
+        // the time limit: what was read in time is shown, the rest isn't (and never called gone), and the old entries are already on screen
+        bool inTime = work.Wait(StartupExtras.ReadLimit + TimeSpan.FromSeconds(1));
+        lock (tasks) return new([.. tasks], store, inTime && tasksRead, storeRead, !inTime || limit.IsCancellationRequested && !ct.IsCancellationRequested);
+    }
+
+    // ---------- scheduled tasks ----------
+
+    static dynamic Service()
+    {
+        var type = Type.GetTypeFromProgID("Schedule.Service") ?? throw new COMException("Task Scheduler isn't there.");
+        dynamic svc = Activator.CreateInstance(type)!;
+        svc.Connect();
+        return svc;
+    }
+
+    void ReadTasks(List<RawTask> into, CancellationToken ct)
+    {
+        dynamic svc = Service();
+        try
+        {
+            var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var folders = new Stack<dynamic>();
+            folders.Push(svc.GetFolder("\\"));
+            while (folders.Count > 0 && !ct.IsCancellationRequested)
+            {
+                dynamic f = folders.Pop();
+                try
+                {
+                    foreach (dynamic t in f.GetTasks(1))   // 1 = hidden tasks too
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        var raw = Raw(t, me);
+                        if (raw is not null) lock (into) { if (into.Count < MaxTasks) into.Add(raw); }
+                    }
+                    foreach (dynamic sub in f.GetFolders(0)) folders.Push(sub);
+                }
+                catch (Exception e) when (e is COMException or UnauthorizedAccessException) { }   // a folder you may not read is skipped
+            }
+        }
+        finally { Marshal.FinalReleaseComObject(svc); }
+    }
+
+    static RawTask? Raw(dynamic t, System.Security.Principal.WindowsIdentity me)
+    {
+        try
+        {
+            dynamic def = t.Definition;
+            bool signIn = false, boot = false;
+            foreach (dynamic tr in def.Triggers)
+            {
+                if (!(bool)tr.Enabled) continue;
+                int type = tr.Type;
+                if (type == TriggerBoot) boot = true;
+                if (type == TriggerLogon)
+                {
+                    string? who = tr.UserId;
+                    // a sign-in trigger for one named user counts only when it's you
+                    if (string.IsNullOrEmpty(who) || IsMe(who, me)) signIn = true;
+                }
+            }
+            if (!signIn && !boot) return null;
+            string? exe = null, args = null; bool com = false;
+            foreach (dynamic a in def.Actions)
+            {
+                int type = a.Type;
+                if (type == ActionExec && exe is null) { exe = a.Path; args = a.Arguments; }
+                else if (type == ActionCom) com = true;
+            }
+            dynamic p = def.Principal;
+            string? user = p.UserId; string? group = p.GroupId;
+            int runLevel = p.RunLevel;
+            string? author = def.RegistrationInfo.Author;
+            return new RawTask((string)t.Path, (string)t.Name, (bool)t.Enabled, signIn, boot, author, exe, args, com, user,
+                runLevel == RunLevelHighest, !string.IsNullOrEmpty(user) && IsMe(user, me), !string.IsNullOrEmpty(group), (string)t.Xml);
+        }
+        catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidCastException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }
+    }
+
+    static bool IsMe(string who, System.Security.Principal.WindowsIdentity me)
+    {
+        if (string.Equals(who, me.User?.Value, StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(who, me.Name, StringComparison.OrdinalIgnoreCase)) return true;
+        return !who.Contains('\\') && string.Equals(who, Environment.UserName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public RawTask? Task(string path)
+    {
+        dynamic svc = Service();
+        try
+        {
+            int cut = path.LastIndexOf('\\');
+            dynamic folder = svc.GetFolder(cut <= 0 ? "\\" : path[..cut]);
+            dynamic t = folder.GetTask(path[(cut + 1)..]);
+            return Raw(t, System.Security.Principal.WindowsIdentity.GetCurrent());
+        }
+        catch (COMException) { return null; }   // gone
+        finally { Marshal.FinalReleaseComObject(svc); }
+    }
+
+    public void SetTaskEnabled(string path, bool on)
+    {
+        dynamic svc = Service();
+        try
+        {
+            int cut = path.LastIndexOf('\\');
+            dynamic t = svc.GetFolder(cut <= 0 ? "\\" : path[..cut]).GetTask(path[(cut + 1)..]);
+            t.Enabled = on;   // the task's own switch, the same one Task Scheduler's Disable/Enable uses
+        }
+        finally { Marshal.FinalReleaseComObject(svc); }
+    }
+
+    // ---------- Store apps ----------
+
+    void ReadStore(List<RawStoreTask> into, CancellationToken ct)
+    {
+        using var packages = Registry.CurrentUser.OpenSubKey(Packages);
+        if (packages is null) return;
+        foreach (var full in packages.GetSubKeyNames())
+        {
+            if (ct.IsCancellationRequested || into.Count >= MaxStore) return;
+            string? root;
+            using (var k = packages.OpenSubKey(full)) root = k?.GetValue("PackageRootFolder") as string;
+            if (root is null) continue;
+            var manifest = Path.Combine(root, "AppxManifest.xml");
+            if (!File.Exists(manifest) || new FileInfo(manifest).Length > 2_000_000) continue;
+            var parts = full.Split('_');
+            if (parts.Length < 5) continue;
+            var family = parts[0] + "_" + parts[^1];
+            try
+            {
+                foreach (var (taskId, name, publisher, onByDefault, exe) in StoreManifest.StartupTasks(File.ReadAllText(manifest)))
+                {
+                    var state = StoreState(family, taskId);
+                    into.Add(new RawStoreTask(family, taskId, name, publisher, state, onByDefault, exe is null ? null : Path.Combine(root, exe)));
+                }
+            }
+            catch (Exception e) when (e is XmlException or IOException or UnauthorizedAccessException) { }   // one damaged app doesn't stop the rest
+        }
+    }
+
+    public int? StoreState(string family, string taskId)
+    {
+        using var k = Registry.CurrentUser.OpenSubKey($@"{StoreStates}\{family}\{taskId}");
+        return k?.GetValue("State") is int s ? s : null;
+    }
+
+    public void SetStoreState(string family, string taskId, int? state)
+    {
+        if (family.Contains('\\') || taskId.Contains('\\') || family.Contains("..") || taskId.Contains("..")) throw new ArgumentException("Not a Store app's name.");
+        using var k = Registry.CurrentUser.CreateSubKey($@"{StoreStates}\{family}\{taskId}", writable: true);
+        if (state is null) k.DeleteValue("State", throwOnMissingValue: false);
+        else k.SetValue("State", state.Value, RegistryValueKind.DWord);
+    }
+}
+
+/// <summary>Reads a Store app's manifest for its startup tasks (uap5:StartupTask or desktop:StartupTask). Names are cleaned.</summary>
+public static class StoreManifest
+{
+    public static List<(string taskId, string name, string? publisher, bool onByDefault, string? exe)> StartupTasks(string xml)
+    {
+        var doc = new XmlDocument { XmlResolver = null };
+        using (var r = XmlReader.Create(new StringReader(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4_000_000 }))
+            doc.Load(r);
+        var result = new List<(string, string, string?, bool, string?)>();
+        var props = doc.GetElementsByTagName("*").Cast<XmlElement>();
+        string? appName = props.FirstOrDefault(e => e.LocalName == "DisplayName" && e.ParentNode?.LocalName == "Properties")?.InnerText;
+        string? publisher = props.FirstOrDefault(e => e.LocalName == "PublisherDisplayName")?.InnerText;
+        string? identity = props.FirstOrDefault(e => e.LocalName == "Identity")?.GetAttribute("Name");
+        foreach (var st in props.Where(e => e.LocalName == "StartupTask"))
+        {
+            var id = st.GetAttribute("TaskId");
+            if (string.IsNullOrWhiteSpace(id) || id.Length > 200 || id.Contains('\\')) continue;
+            var display = st.GetAttribute("DisplayName");
+            string name = Usable(display) ?? Usable(appName) ?? identity ?? id;
+            bool on = string.Equals(st.GetAttribute("Enabled"), "true", StringComparison.OrdinalIgnoreCase);
+            var ext = st.ParentNode as XmlElement;
+            string? exe = ext?.GetAttribute("Executable") is { Length: > 0 } x && !x.Contains("..") ? x : null;
+            result.Add((id, StartupWatch.Clean(name), Usable(publisher) is { } p ? StartupWatch.Clean(p) : null, on, exe));
+        }
+        return result;
+    }
+
+    /// <summary>"ms-resource:..." names need Windows to look them up; PitStop uses the next name instead.</summary>
+    static string? Usable(string? s) => string.IsNullOrWhiteSpace(s) || s.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase) ? null : s;
+}

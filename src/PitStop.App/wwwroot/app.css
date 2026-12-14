@@ -149,6 +149,9 @@ h2 { font-size: 15px; font-weight: 600; }
 .chip.keep { background: #232934; color: #aab2c0; }
 .chip.new { background: rgba(94, 160, 255, .14); color: #8ab8ff; }
 .st-newnote p { margin: 0; }
+.st-cant { color: var(--warn); }
+.st-careful p { color: var(--warn); }
+.st-hidden { margin: 4px 2px 12px; }
 .chip.hot { background: rgba(255, 79, 79, .13); color: #ff7b7b; }
 .chip.accent { background: var(--accent-soft); color: var(--accent); }
 .warnline { color: var(--warn); font-size: 12px; margin-top: 3px; }

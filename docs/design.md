@@ -247,3 +247,45 @@ What it is: when a program adds itself to the apps that start with Windows, a no
 **Where it's kept.** `startup-known.json` next to the settings, only on this PC: each entry's place, its name there, the name shown, when it was first seen and whether the owner was told. No commands or paths. At most 1,000 entries and 512 KB. Names are plain text, cut to 80 letters, with control and hidden characters taken out.
 
 **Settings.** "New at startup note", on by default. Off means no looks and no New marks. Turning it back on starts over quietly, so what was added while it was off doesn't arrive as one big note.
+
+# Job 5: a fuller startup list (builder's calls, for the owner to check)
+
+**What's added.** Scheduled tasks that run when you sign in or when the PC starts, and Store apps that start when you sign in.
+The old Run lists and Startup folders show first; tasks and Store apps follow (the page says "Still reading…").
+
+**Reading tasks.** Task Scheduler is read through its own COM interface, with a time limit of 8 seconds and at most 5000 tasks
+and 500 Store apps. If time runs out, what came in is shown, the screen says some may be missing, and tasks are not counted
+as read, so the "New at startup" watch never calls a task gone because of a slow read.
+
+**Which tasks are Windows' own** (hidden, with one count line). All four must hold, so a folder name alone is never enough:
+1. it is under `\Microsoft\Windows\` in Task Scheduler,
+2. its author is empty or Microsoft (including Windows' resource-string authors),
+3. it runs a built-in handler with no program, or one of Windows' own well-known programs by bare name (like rundll32.exe),
+   or a program inside the Windows folder or Windows Defender's folder, with no `..` in the path,
+4. and its arguments don't point anywhere else: any full path in them must be inside those folders, and user-folder shortcuts
+   like %APPDATA% or a network path count as elsewhere.
+A task in Windows' folder that runs something from a user folder, directly or through cmd.exe or a script host, is shown,
+so nothing can hide there. Showing a Windows task by mistake is harmless; hiding someone else's would not be.
+
+**Switching.** Only the task's own Enabled switch is used (the same as "Disable" in Task Scheduler). Tasks are never deleted or
+edited. Store apps use the same on/off value that Windows Settings and Task Manager write (`State` under
+`HKCU\...\AppModel\SystemAppData\<app>\<task>`). History is written first; undo puts back exactly what was there, including
+"no value at all".
+
+**What PitStop won't switch**, shown with the reason instead:
+- tasks that run for everyone, as another account, or with highest rights (they need admin rights, and there is no new admin job);
+- Store apps held on or off by an organization (policy);
+- Store apps the app itself keeps off (Windows only lets the app or the user in Settings turn those on).
+
+**Changed since the list was read.** Each task and Store app gets a fingerprint when it's listed (for a task, its full
+definition; for a Store app, its on/off value). If it changed, or is gone, PitStop stops and says "Look again".
+
+**Warnings.** Before switching off something whose name or maker looks like a security, backup/sync or driver-helper program,
+the confirm box says plainly what could happen. It is a warning only.
+
+**New at startup.** Tasks and Store apps are two new kinds for the watch. The first time after the update they're all counted as
+known, so nobody gets a pile of notes.
+
+**Not checked on Windows by the builder:** the Task Scheduler COM reading and switching, the Store app registry values and
+manifests, and the time limit with a real slow Task Scheduler. These were tested only with made-up stand-ins.
+

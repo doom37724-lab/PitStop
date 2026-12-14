@@ -84,6 +84,17 @@ public class BridgeTests : IDisposable
 
     /// <summary>Sends a message like the page does, and waits for the next answer of one kind (or an error).</summary>
     JsonElement Ask(object message, string answer) { int from; lock (_answers) from = _answers.Count; _bridge.Handle(JsonSerializer.Serialize(message)); return Next(from, answer); }
+    /// <summary>The Startup screen gets the old entries first and then the full list: this waits for the full one.</summary>
+    JsonElement AskStartup()
+    {
+        int from; lock (_answers) from = _answers.Count;
+        _bridge.Handle(JsonSerializer.Serialize(new { type = "st.load" }));
+        for (var sw = Stopwatch.StartNew(); sw.Elapsed < TimeSpan.FromSeconds(60); Thread.Sleep(20))
+            lock (_answers)
+                foreach (var a in _answers.Skip(from))
+                    if (a.GetProperty("type").GetString() == "st.list" && !a.GetProperty("reading").GetBoolean()) return a;
+        throw new TimeoutException("no full startup list");
+    }
     JsonElement Next(int from, string answer)
     {
         for (var sw = Stopwatch.StartNew(); sw.Elapsed < TimeSpan.FromSeconds(60); Thread.Sleep(20))
@@ -132,12 +143,12 @@ public class BridgeTests : IDisposable
     public void New_at_startup_marks_new_entries_and_never_switches_anything()
     {
         _startupItems = [MadeUpEntry("Old App")];
-        Assert.Empty(Ask(new { type = "st.load" }, "st.list").GetProperty("newIds").EnumerateArray());   // first look: all known
+        Assert.Empty(AskStartup().GetProperty("newIds").EnumerateArray());   // first look: all known
 
         _startupItems = [MadeUpEntry("Old App"), MadeUpEntry("Example App")];
         var untold = _bridge.LookAtStartup();                                     // the look by the clock
         Assert.Equal("Example App", Assert.Single(untold!).Name);
-        var list = Ask(new { type = "st.load" }, "st.list");
+        var list = AskStartup();
         Assert.Equal(["UserRun|Example App"], list.GetProperty("newIds").EnumerateArray().Select(e => e.GetString()));
         Assert.All(list.GetProperty("items").EnumerateArray(), i => Assert.True(i.GetProperty("enabled").GetBoolean()));
         Assert.Empty(_bridge.StartupWatch.Untold());                              // seen on the Startup screen: no note afterwards
@@ -146,19 +157,32 @@ public class BridgeTests : IDisposable
         // switched off in Settings: no marks, and turning it back on starts over quietly
         Ask(new { type = "se.save", newStartupOn = false }, "se.state");
         Assert.False(_settings.NewStartupNoteOn);
-        Assert.Empty(Ask(new { type = "st.load" }, "st.list").GetProperty("newIds").EnumerateArray());
+        Assert.Empty(AskStartup().GetProperty("newIds").EnumerateArray());
         _startupItems = [MadeUpEntry("Old App"), MadeUpEntry("Example App"), MadeUpEntry("Added While Off")];
         var on = Ask(new { type = "se.save", newStartupOn = true }, "se.state");
         Assert.True(on.GetProperty("newStartupOn").GetBoolean());
-        Assert.Empty(Ask(new { type = "st.load" }, "st.list").GetProperty("newIds").EnumerateArray());
+        Assert.Empty(AskStartup().GetProperty("newIds").EnumerateArray());
         Assert.Empty(_bridge.LookAtStartup()!);
+    }
+
+    [Fact]
+    public void The_Startup_screen_gets_the_old_entries_first_then_tasks_and_Store_apps()
+    {
+        _startupItems = [MadeUpEntry("Old App")];
+        int from; lock (_answers) from = _answers.Count;
+        var full = AskStartup();
+        List<JsonElement> lists; lock (_answers) lists = _answers.Skip(from).Where(a => a.GetProperty("type").GetString() == "st.list").ToList();
+        Assert.True(lists[0].GetProperty("reading").GetBoolean());                // the quick list first
+        Assert.False(full.GetProperty("reading").GetBoolean());
+        Assert.Equal(0, full.GetProperty("hidden").GetInt32());
+        Assert.False(full.GetProperty("slow").GetBoolean());
     }
 
     [Fact]
     public void A_place_that_could_not_be_read_is_left_out_quietly()
     {
         _startupItems = [MadeUpEntry("Old App")];
-        Ask(new { type = "st.load" }, "st.list");
+        AskStartup();
         _startupItems = []; _startupKinds = [];                                   // nothing could be read this time
         Assert.Empty(_bridge.LookAtStartup()!);
         _startupItems = [MadeUpEntry("Old App")]; _startupKinds = ["UserRun"];

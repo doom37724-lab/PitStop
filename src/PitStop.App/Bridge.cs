@@ -67,8 +67,10 @@ sealed class Bridge
     internal Action<string> OpenUri { get; init; } = uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose();
     /// <summary>The startup entries PitStop already knows, kept next to the settings, only on this PC (the tests give a made-up folder).</summary>
     internal StartupWatch StartupWatch { get; init; } = new(AppSettings.Folder) { IsOwn = IsPitStopsOwn };
-    /// <summary>Reads the startup list (the tests give made-up entries and never touch the registry).</summary>
+    /// <summary>Reads the startup list (the tests give made-up entries and never touch the registry or Task Scheduler).</summary>
     internal Func<(List<StartupItem> items, List<string> kindsRead)>? ReadStartup { get; init; }
+    /// <summary>The whole list with scheduled tasks and Store apps (the tests give made-up ones).</summary>
+    internal Func<StartupList>? ReadStartupAll { get; init; }
 
     /// <summary>history and apps are only given by the tests (made-up ones); PitStop itself uses the real ones.</summary>
     public Bridge(Func<AppSettings> getSettings, Func<Func<AppSettings, AppSettings>, AppSettings> updateSettings, Action<string> post, Func<nint> owner, Func<Func<string?>, string?> onUi,
@@ -211,8 +213,11 @@ sealed class Bridge
             // ---------- startup ----------
             case "st.load":
             {
-                var items = LookAtStartupNow(seenOnScreen: true);
-                Send("st.list", new { items, newIds = NewStartupIds() });
+                // the old entries show first; scheduled tasks and Store apps follow when they're read (with a time limit)
+                var quick = ReadStartup?.Invoke() ?? _startup.Read();
+                Send("st.list", new { items = quick.items, newIds = NewStartupIds(), reading = true });
+                var full = LookAtStartupNow(seenOnScreen: true);
+                Send("st.list", StartupView(full));
                 break;
             }
             case "st.set":
@@ -222,7 +227,8 @@ sealed class Bridge
                 OneAtATime(_changeGate, () =>
                 {
                     var (change, problems) = on ? _startup.TurnOn(ids) : _startup.TurnOff(ids);
-                    Send("st.done", new { change = ChangeView(change), problems, items = StartupList().items, newIds = NewStartupIds() });
+                    var full = FullStartupList();
+                    Send("st.done", new { change = ChangeView(change), problems, items = full.Items, newIds = NewStartupIds(), hidden = full.WindowsTasksHidden, slow = full.TimedOut });
                 });
                 break;
             }
@@ -587,23 +593,30 @@ sealed class Bridge
 
     // ---------- new at startup ----------
 
-    (List<StartupItem> items, List<string> kindsRead) StartupList() => ReadStartup?.Invoke() ?? _startup.Read();
+    StartupList FullStartupList()
+    {
+        if (ReadStartupAll is { } all) return all();
+        if (ReadStartup is { } quick) { var (items, kinds) = quick(); return new(items, kinds, 0, false, true); }
+        return _startup.ReadAll();
+    }
+
+    object StartupView(StartupList l) => new { items = l.Items, newIds = NewStartupIds(), reading = false, hidden = l.WindowsTasksHidden, slow = l.TimedOut };
 
     /// <summary>
     /// Reads the startup list and compares it with the known one. Opening the Startup screen counts as seeing what's new there,
     /// so a note waiting about those entries isn't shown afterwards. Only looks: nothing is switched off.
     /// </summary>
-    List<StartupItem> LookAtStartupNow(bool seenOnScreen)
+    StartupList LookAtStartupNow(bool seenOnScreen)
     {
-        var (items, kinds) = StartupList();
-        if (!_getSettings().NewStartupNoteOn) return items;
+        var list = FullStartupList();
+        if (!_getSettings().NewStartupNoteOn) return list;
         try
         {
-            StartupWatch.Check(items.Select(Startup.Seen), kinds);
+            StartupWatch.Check(list.Items.Select(Startup.Seen), list.KindsRead);
             if (seenOnScreen) StartupWatch.MarkTold(StartupWatch.Untold().Select(u => u.Id));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("the new-at-startup list", ex); }
-        return items;
+        return list;
     }
 
     /// <summary>
@@ -612,8 +625,8 @@ sealed class Bridge
     /// </summary>
     public List<StartupSeen>? LookAtStartup()
     {
-        var (items, kinds) = StartupList();
-        var check = StartupWatch.Check(items.Select(Startup.Seen), kinds);
+        var list = FullStartupList();
+        var check = StartupWatch.Check(list.Items.Select(Startup.Seen), list.KindsRead);
         return check.Busy ? null : StartupWatch.Untold();
     }
 
