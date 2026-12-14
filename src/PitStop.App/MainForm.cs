@@ -449,11 +449,12 @@ public sealed class MainForm : Form
         _nextStartupLook = now + StartupLookEvery;
         _ = Task.Run(() =>
         {
+            bool readExtras = false;
             try
             {
                 if (FullScreenBusy()) { _nextStartupLook = DateTime.UtcNow + StartupBusyRetry; return; }
                 // scheduled tasks and Store apps take longer to read than the Run lists: by the clock they're read every 6 hours
-                bool extras = DateTime.UtcNow >= _nextExtrasLook;
+                bool extras = readExtras = DateTime.UtcNow >= _nextExtrasLook;
                 var untold = _bridge.LookAtStartup(extras);
                 if (extras && untold is not null) _nextExtrasLook = DateTime.UtcNow + StartupExtrasEvery;
                 if (untold is null) _nextStartupLook = DateTime.UtcNow + StartupBusyRetry;   // the known list was busy: look again soon
@@ -464,9 +465,12 @@ public sealed class MainForm : Form
                 }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("the new-at-startup look", ex); }
-            finally { _startupLooking = 0; }
+            finally { _startupLooking = 0; if (readExtras) GiveMemoryBack(); }
         });
     }
+
+    /// <summary>After a big look that only happens now and then: .NET would otherwise keep that memory for hours while PitStop waits by the clock.</summary>
+    static void GiveMemoryBack() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
     // ---------- new version note (off until the owner switches it on) ----------
 
@@ -523,17 +527,24 @@ public sealed class MainForm : Form
                         "PitStop's weekly check found old and duplicate files. Click to look. Nothing is removed until you pick it.", "cleanup", Seconds: 12));
             }
             catch (Exception ex) { ErrorLog.Shared.Add("the weekly check", ex); } // nice-to-have; never crash over it
-            finally { _weeklyRunning = 0; }
+            finally { _weeklyRunning = 0; GiveMemoryBack(); }
         });
     }
 
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     /// <summary>A full-screen game, a presentation, or "busy": don't do background work then.</summary>
-    static bool FullScreenBusy() => SHQueryUserNotificationState(out var st) == 0 && st is 2 or 3 or 4;
+    static bool FullScreenBusy()
+    {
+#if DEBUG
+        // test builds only: lets the looks by the clock be tried while the owner has something full-screen on another desktop
+        if (Environment.GetEnvironmentVariable("PITSTOP_TEST_NOT_BUSY") == "1") return false;
+#endif
+        return SHQueryUserNotificationState(out var st) == 0 && st is 2 or 3 or 4;
+    }
 
-    /// <summary>Too-much-use warnings go first in the queue, and don't wait for a game to end (they are about now).</summary>
     readonly List<HogWarning> _hogWaiting = [];   // warnings in the note that's still waiting (loop thread only)
 
+    /// <summary>Too-much-use warnings go first in the queue, and don't wait for a game to end (they are about now).</summary>
     void Warn(List<HogWarning> fresh)
     {
         // a note that hasn't shown yet is replaced by this one, so its warnings go along: each app is only warned about once in a while
