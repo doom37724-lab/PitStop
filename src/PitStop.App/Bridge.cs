@@ -49,6 +49,10 @@ sealed class Bridge
     /// <summary>The checkup changes nothing, but two at once would only ask Windows the same things twice.</summary>
     readonly SemaphoreSlim _checkGate = new(1, 1);
 
+    readonly SemaphoreSlim _versionGate = new(1, 1);
+    /// <summary>Asks GitHub for the newest version number (the tests give made-up answers).</summary>
+    internal VersionCheck Versions { get; init; } = new();
+
     // these can be swapped so the tests never look through the real drives or touch the real clipboard
     internal Func<AppSettings, CleanupFolders> FoldersToScan { get; init; } =
         s => CleanupFolders.Default(s.DuplicateFolders.Count > 0 ? s.DuplicateFolders : null) with { Drives = CleanupFolders.FixedDrives() };
@@ -479,6 +483,29 @@ sealed class Bridge
                         Send("error", new { text = "Windows couldn't open that settings page. You can find it in the Settings app.", op = "ck.open" });
                     }
                 }
+                break;
+            }
+
+            case "ver.check":
+            {
+                // "Check now" in Settings: asks once, only because the owner pressed it. A second press while it asks is ignored.
+                if (!_versionGate.Wait(0)) break;
+                try
+                {
+                    var answer = Versions.AskAsync(MyVersion).GetAwaiter().GetResult();
+                    // with the daily note on, this counts as today's question, and a version shown here isn't told again by the clock
+                    if (_getSettings().VersionCheckOn)
+                        _updateSettings(s => !s.VersionCheckOn ? s : VersionCheck.After(s, answer, DateTime.UtcNow) with
+                        {
+                            VersionToldFor = answer.Kind == VersionAnswerKind.Newer ? answer.Newest.ToString() : s.VersionToldFor,
+                        });
+                    Send("ver.answer", new
+                    {
+                        kind = answer.Kind switch { VersionAnswerKind.Newer => "newer", VersionAnswerKind.NotNewer => "newest", _ => "unknown" },
+                        newest = answer.Kind == VersionAnswerKind.Newer ? answer.Newest.ToString() : null,
+                    });
+                }
+                finally { _versionGate.Release(); }
                 break;
             }
 

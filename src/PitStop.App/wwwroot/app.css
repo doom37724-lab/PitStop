@@ -217,6 +217,10 @@ select { font: inherit; color: var(--text); background: var(--panel-2); border: 
 
 .setrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; padding: 16px 4px; border-bottom: 1px solid #1d222b; }
 .setrow:last-child { border-bottom: 0; }
+.se-verbtns { display: flex; gap: 10px; }
+.se-verbtns .btn { white-space: nowrap; }
+#seVerSaid { color: var(--text); }
+#seVerSaid:empty { display: none; }
 .setrow .meta { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
 .setrow input[type=range] { width: 200px; accent-color: var(--accent); }
 .setrow output { display: inline-block; min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }

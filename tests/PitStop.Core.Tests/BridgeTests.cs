@@ -27,6 +27,14 @@ public class BridgeTests : IDisposable
     CleanupFolders _folders;
     List<StartupItem> _startupItems = [];
     List<string> _startupKinds = ["UserRun", "MachineRun", "MachineRun32", "UserFolder", "CommonFolder"];
+    /// <summary>What the made-up GitHub answers (null = offline). The real one is never asked.</summary>
+    string? _gitHub;
+    sealed class MadeUpGitHub(Func<string?> tag) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct) => tag() is string t
+            ? Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { tag_name = t, draft = false, prerelease = false })) })
+            : throw new HttpRequestException("offline");
+    }
     Func<ProcessStartInfo, Process?> _start = _ => throw new InvalidOperationException("nothing should have been started");
 
     public BridgeTests()
@@ -40,6 +48,7 @@ public class BridgeTests : IDisposable
                 Wait = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(20), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(50)),
             })
         { FoldersToScan = _ => _folders, ToClipboard = _copied.Add, ShellChanged = () => _shellChanged, StartAdmin = psi => { _adminAsked.Add(psi); return null; },
+          Versions = new(() => new MadeUpGitHub(() => _gitHub)), MyVersion = new(0, 7, 0),
           CheckupReader = new MadeUpPc(), OpenUri = u => { lock (_opened) _opened.Add(u); }, CheckupTimeLimit = TimeSpan.FromSeconds(10),
           GameReports = new(Path.Combine(_dir, "reports")),
           StartupWatch = new(Path.Combine(_dir, "startup")), ReadStartup = () => (_startupItems.ToList(), _startupKinds.ToList()),
@@ -226,6 +235,32 @@ public class BridgeTests : IDisposable
         // another setting saved doesn't switch it on or off
         Ask(new { type = "se.save", warningsOn = false }, "se.state");
         Assert.False(_settings.VersionCheckOn);
+    }
+
+    [Fact]
+    public void Check_now_answers_with_the_note_off_and_saves_nothing_then()
+    {
+        (string kind, string? newest) Check()
+        {
+            var a = Ask(new { type = "ver.check", url = "https://example.invalid" }, "ver.answer");
+            return (a.GetProperty("kind").GetString()!, a.GetProperty("newest").GetString());
+        }
+        var before = _settings;
+        Assert.Equal(("unknown", null), Check());                                 // offline is never called up to date
+        _gitHub = "v0.7.0"; Assert.Equal(("newest", null), Check());
+        _gitHub = "v0.6.0"; Assert.Equal(("newest", null), Check());
+        _gitHub = "v0.10.0"; Assert.Equal(("newer", "0.10.0"), Check());
+        _gitHub = "<b>9</b>"; Assert.Equal(("unknown", null), Check());
+        Assert.Equal(before, _settings);
+
+        // with the daily note on: today's question is asked, and the clock won't tell the same version again
+        _settings = _settings with { VersionCheckOn = true };
+        _gitHub = "v0.10.0"; Assert.Equal(("newer", "0.10.0"), Check());
+        Assert.Equal("0.10.0", _settings.NewestVersion);
+        Assert.Equal("0.10.0", _settings.VersionToldFor);
+        Assert.False(VersionCheck.Due(_settings.LastVersionCheck, DateTime.UtcNow));
+        _gitHub = "v0.7.0"; Check();
+        Assert.Null(_settings.NewestVersion);
     }
 
     // ---------- What grew? (made-up summary; no drive is scanned) ----------

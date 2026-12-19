@@ -360,3 +360,10 @@ found.
 
 **Cost.** By the clock: a time check every few seconds (nothing else) and one small https question a day, which takes well under a
 second of processor time and a few hundred KB of memory while it runs, then is let go.
+
+# "Check now" in Settings (owner asked for it, 2026-12-19)
+
+An **Updates** row in Settings asks the same question as the new version note, but only when the owner presses **Check now**, so it
+works with the note switched off. It says "PitStop X is out" with the releases page button, "You have the newest version", or that
+GitHub didn't give an answer. With the note off, nothing is saved. With the note on, it counts as that day's question, and a version
+shown here isn't told again by the clock. It never downloads or installs anything.

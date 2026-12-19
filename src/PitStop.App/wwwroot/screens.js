@@ -602,6 +602,24 @@ function settingsSaved(s) {
 // Only a strictly checked version number (like 0.7.0) is ever shown; anything else means "no newer version".
 const verOk = v => typeof v === "string" && /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(v);
 const verNewer = s => s.versionCheckOn === true && verOk(s.newestVersion) ? s.newestVersion : null;
+// "Check now": PitStop asks GitHub once, only when the button is pressed. The answer is kept until Settings is drawn again.
+let ver = { asking: false, kind: "", newest: null }, verSettings = {};
+function renderVersion() {
+  const s = verSettings, newer = ver.kind === "newer" ? ver.newest : ver.kind === "newest" ? null : verNewer(s);
+  const said = ver.asking ? "Asking GitHub…" : ver.kind === "newest" ? "You have the newest version."
+    : ver.kind === "unknown" ? "GitHub didn't give an answer. Check your internet, or try again later." : "";
+  const text = newer ? `You have ${h(verOk(s.version) ? s.version : "an older version")}. The releases page on GitHub has the new installer and what changed. Run it over this version; your settings and undo history stay. PitStop never downloads or installs anything by itself.`
+    : "See if a newer PitStop is out. GitHub sees your internet address, like any website does. Nothing about your PC is sent.";
+  $("seVer").innerHTML = `<div><b>${newer ? `PitStop ${h(newer)} is out` : "Updates"}</b><div class="meta">${text}</div><div class="meta" role="status" id="seVerSaid">${said}</div></div>
+    <div class="se-verbtns">${newer ? `<button class="btn" id="seReleases">Open the releases page</button>` : ""}<button class="btn ghost" id="seCheckNow" ${ver.asking ? "disabled" : ""}>Check now</button></div>`;
+  if ($("seReleases")) $("seReleases").onclick = () => host("ver.open");   // PitStop opens its own fixed address; the page sends none
+  $("seCheckNow").onclick = () => { ver = { asking: true, kind: "", newest: null }; renderVersion(); host("ver.check"); };
+}
+function versionAnswer(m) {
+  const newer = m.kind === "newer" && verOk(m.newest);
+  ver = { asking: false, kind: newer ? "newer" : m.kind === "newest" ? "newest" : "unknown", newest: newer ? m.newest : null };
+  if ($("seVer")) renderVersion();
+}
 function renderSettings(s) {
   $("seBody").innerHTML = `<div class="card">
     <div class="setrow"><div><b>Warn me when an app hogs the PC</b><div class="meta">PitStop sits by the clock and pops up a note if one app uses too much for too long.</div></div><input type="checkbox" class="switch" id="seWarn" ${s.warningsOn ? "checked" : ""}></div>
@@ -617,8 +635,8 @@ function renderSettings(s) {
     <div class="setrow"><div><b>Start PitStop with Windows</b><div class="meta">Starts quietly by the clock (about 25 MB of memory) so warnings work from the moment you sign in.</div></div><input type="checkbox" class="switch" id="seStart" ${s.startWithWindows ? "checked" : ""}></div>
   </div>
   <div class="card">
-    <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop sends nothing online, except the question for the newest version number when you switch on the new version note. It never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline;white-space:normal">${h(s.dataFolder)}</span>.</div></div><div></div></div>
-    ${verNewer(s) ? `<div class="setrow se-newver"><div><b>PitStop ${h(verNewer(s))} is out</b><div class="meta">You have ${h(verOk(s.version) ? s.version : "an older version")}. The releases page on GitHub has the new installer and what changed. PitStop never downloads or installs anything by itself.</div></div><button class="btn" id="seReleases">Open the releases page</button></div>` : ""}
+    <div class="setrow"><div><b>About PitStop</b> ${h(s.version || "")}<div class="meta">PitStop sends nothing online, except the question for the newest version number, when you press Check now or switch on the new version note. It never runs virus scans. Your settings and undo history are kept in <span class="pathline" style="display:inline;white-space:normal">${h(s.dataFolder)}</span>.</div></div><div></div></div>
+    <div class="setrow" id="seVer"></div>
     <div class="setrow"><div><b>Saved folder sizes</b><div class="meta">For "What grew?" in Storage, PitStop keeps the sizes of the biggest folders from your last scan of each drive. They hold folder names, stay on this PC, and are never put in a test report.</div></div><button class="btn ghost" id="seForgetSizes" ${s.storageSaved === true ? "" : "disabled"}>${s.storageSaved === true ? "Delete them" : "Nothing saved"}</button></div>
     <div class="setrow"><div><b>Test report</b><div class="meta">If something isn't right, this makes a short text about it, with your name and personal folders taken out. You see it first, and nothing is sent.</div></div><button class="btn ghost" id="seReport">Copy test report</button></div>
   </div>`;
@@ -635,7 +653,8 @@ function renderSettings(s) {
   $("seGame").onchange = () => save(true);
   $("seNewStartup").onchange = () => save(true);
   $("seVersion").onchange = () => save(true);
-  if ($("seReleases")) $("seReleases").onclick = () => host("ver.open");   // PitStop opens its own fixed address; the page sends none
+  verSettings = s; ver = { asking: ver.asking, kind: "", newest: null };
+  renderVersion();
   $("seReport").onclick = () => { reportWait(true); host("rp.load"); };
   $("seForgetSizes").onclick = forgetSizes;
 }
@@ -779,6 +798,7 @@ window.PitStopScreens = {
       case "hi.list": renderHistory(m.items); break;
       case "hi.result": toast(m.note, !m.ok); renderHistory(m.items); loaded.startup = false; break;
       case "se.state": if (seSaving > 0) { seSaving--; settingsSaved(m); } else renderSettings(m); break;
+      case "ver.answer": versionAnswer(m); break;
       case "rp.show": showReport(m.text); break;
       case "rp.copied": reportCopied(m.ok === true); break;
       case "error": {
@@ -798,6 +818,7 @@ window.PitStopScreens = {
           case "lf.clean": if (lf.id) openLeftovers(lf.id); break;
           case "sx.open": sx.measuring = false; renderStorage(); break;
           case "rp.load": reportWait(false); break;
+          case "ver.check": versionAnswer({ kind: "unknown" }); break;
           case "rp.copy": reportCopied(false); break;
           case "se.save": seSaving = 0; host("se.load"); break;
         }

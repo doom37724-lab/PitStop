@@ -595,6 +595,32 @@
     flip(id("seVersion"), false); await new Promise(r => setTimeout(r, 450));
     same(last("se.save")?.versionCheckOn, false, "switching it off is saved");
   });
+  await test("check now", async () => {
+    open("settings"); say(settings("x")); say({ ...settings("x"), version: "0.7.0" });   // the first one answers the last save above
+    const said = () => id("seVerSaid").textContent;
+    ok(id("seCheckNow") && !id("seCheckNow").disabled && said() === "" && !id("seReleases"), "Check now is there with the note off, and nothing is claimed yet");
+    const before = sent.length;
+    id("seCheckNow").click(); await tickNow();
+    same(sent.slice(before), [{ type: "ver.check" }], "a press asks once and sends nothing else");
+    ok(id("seCheckNow").disabled && /Asking/.test(said()), "it can't be pressed again while it asks");
+    say({ type: "ver.answer", kind: "newest", newest: null });
+    ok(/You have the newest version/.test(said()) && !id("seCheckNow").disabled && !id("seReleases"), "the newest version is said plainly");
+    id("seCheckNow").click(); say({ type: "ver.answer", kind: "newer", newest: "0.10.0" });
+    ok(id("seReleases") && /PitStop 0\.10\.0 is out.*You have 0\.7\.0/.test(squash(id("seVer").textContent)), "a newer version is shown with the note off");
+    id("seReleases").click(); await tickNow();
+    same(Object.keys(last("ver.open")).sort(), ["type"], "its button sends no address");
+    id("seCheckNow").click(); say({ type: "ver.answer", kind: "unknown", newest: null });
+    ok(/didn't give an answer/.test(said()) && !id("seReleases"), "no answer is said plainly, never as up to date");
+    for (const bad of ["<img src=x onerror=alert(1)>", "0.10", null]) {
+      id("seCheckNow").click(); say({ type: "ver.answer", kind: "newer", newest: bad });
+      ok(!id("seReleases") && !document.querySelector("#seVer img") && /didn't give an answer/.test(said()), `an odd answer is never shown: ${JSON.stringify(bad)}`);
+    }
+    id("seCheckNow").click(); say({ type: "error", text: "x", op: "ver.check" });
+    ok(!id("seCheckNow").disabled, "an error frees the button");
+    say({ ...settings("x"), version: "0.7.0", versionCheckOn: true, newestVersion: "0.9.0" });
+    id("seCheckNow").click(); say({ type: "ver.answer", kind: "newest", newest: null });
+    ok(!id("seReleases"), "a fresh answer replaces an older find");
+  });
   await test("menu by keyboard", async () => {
     const nav = document.querySelector('.nav[data-view="history"]'); nav.focus();
     nav.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
