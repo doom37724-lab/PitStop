@@ -15,7 +15,7 @@
     <Product>PitStop</Product>
     <AssemblyTitle>PitStop</AssemblyTitle>
     <Description>PitStop</Description>
-    <Version>0.7.1</Version>
+    <Version>0.7.2</Version>
     <!-- another program can't use the DOTNET_STARTUP_HOOKS variable to slip its own code into PitStop (or its admin step) -->
     <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>

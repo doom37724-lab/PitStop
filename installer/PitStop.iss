@@ -7,7 +7,7 @@
   #define AppName "PitStop"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.7.1"
+  #define AppVersion "0.7.2"
 #endif
 #ifndef AppIdValue
   #define AppIdValue "{{6E0C1B7A-5D2F-4C1E-9B5A-0F7C2D8E4A31}"
