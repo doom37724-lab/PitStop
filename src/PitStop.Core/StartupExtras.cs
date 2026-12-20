@@ -300,6 +300,9 @@ public sealed class WindowsStartupExtras : IStartupExtras
     {
         try
         {
+            // most tasks never run at sign-in or start-up: their text tells that in one go, without asking Windows for every part
+            string xml = t.Xml;
+            if (!xml.Contains("LogonTrigger", StringComparison.Ordinal) && !xml.Contains("BootTrigger", StringComparison.Ordinal)) return null;
             dynamic def = t.Definition;
             bool signIn = false, boot = false;
             foreach (dynamic tr in def.Triggers)
@@ -329,7 +332,7 @@ public sealed class WindowsStartupExtras : IStartupExtras
             int runLevel = p.RunLevel;
             string? author = def.RegistrationInfo.Author;
             return new RawTask((string)t.Path, (string)t.Name, (bool)t.Enabled, signIn, boot, author, exe, args, com, user,
-                runLevel == RunLevelHighest, !string.IsNullOrEmpty(user) && IsMe(user, me), !string.IsNullOrEmpty(group), (string)t.Xml)
+                runLevel == RunLevelHighest, !string.IsNullOrEmpty(user) && IsMe(user, me), !string.IsNullOrEmpty(group), xml)
             { MoreActions = more, HandlerFiles = handlers };
         }
         catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidCastException or IOException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return null; }

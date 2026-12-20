@@ -490,4 +490,35 @@ public class BridgeTests : IDisposable
         var pageHears = All(screens, @"(?m)^      case ""([\w.]+)"":");                                    // deeper ones are about which request failed
         Assert.All(pitStopSays, t => Assert.True(pageHears.Contains(t) || app.Contains($"m.type === \"{t}\""), "the page doesn't know " + t));
     }
+
+    [Fact]
+    public void Applying_while_the_startup_list_is_still_loading_reads_everything_once_more_not_twice()
+    {
+        int reads = 0; var answers = new List<JsonElement>();
+        using var reading = new ManualResetEventSlim(); using var goOn = new ManualResetEventSlim();
+        var b = new Bridge(() => _settings, f => _settings = f(_settings), j => { lock (answers) answers.Add(JsonDocument.Parse(j).RootElement.Clone()); }, () => 0, f => f(), _history)
+        {
+            StartupWatch = new(Path.Combine(_dir, "startup2")), ReadStartup = () => ([], []),
+            ReadStartupAll = () => { if (Interlocked.Increment(ref reads) == 1) { reading.Set(); goOn.Wait(TimeSpan.FromSeconds(20)); } return new([], [], 0, false, true); },
+        };
+        JsonElement Wait(Func<JsonElement, bool> want)
+        {
+            for (var sw = Stopwatch.StartNew(); sw.Elapsed < TimeSpan.FromSeconds(20); Thread.Sleep(10)) lock (answers) foreach (var a in answers) if (want(a)) return a;
+            throw new TimeoutException();
+        }
+        bool Is(JsonElement a, string type) => a.GetProperty("type").GetString() == type;
+        b.Handle("""{"type":"st.load"}""");
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(20)));
+        b.Handle("""{"type":"st.set","ids":["UserRun|Made up, not there"],"on":false}""");
+        Wait(a => Is(a, "st.done"));
+        Thread.Sleep(100);
+        goOn.Set();
+        Wait(a => Is(a, "st.list") && !a.GetProperty("reading").GetBoolean());
+        Assert.Equal(2, reads);
+        // a second switch reads nothing in full
+        lock (answers) answers.Clear();
+        b.Handle("""{"type":"st.set","ids":["UserRun|Made up, not there"],"on":true}""");
+        Wait(a => Is(a, "st.done"));
+        Assert.Equal(2, reads);
+    }
 }

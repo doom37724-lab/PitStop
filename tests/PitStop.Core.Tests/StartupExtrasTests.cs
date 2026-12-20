@@ -34,9 +34,10 @@ public sealed class StartupExtrasTests : IDisposable
         public readonly List<RawStoreTask> Store = [];
         public readonly Dictionary<string, int?> States = new(StringComparer.OrdinalIgnoreCase);
         public bool TimedOut, Refuse, ThrowOnRead;
-        public int Writes;
+        public int Writes, Reads;
         public ExtrasRead Read(CancellationToken ct)
         {
+            Reads++;
             if (ThrowOnRead) throw new System.Runtime.InteropServices.COMException("Task Scheduler isn't there.");
             return new([.. Tasks.Values], Store.Select(s => s with { State = States.GetValueOrDefault(s.Family + "!" + s.TaskId) }).ToList(), !TimedOut, true, TimedOut);
         }
@@ -133,6 +134,29 @@ public sealed class StartupExtrasTests : IDisposable
     }
 
     // ---------- switching, History and undo ----------
+
+    [Fact]
+    public void After_a_switch_only_the_switched_entries_are_read_again()
+    {
+        _fake.Tasks[@"\Made Up Updater"] = Task(@"\Made Up Updater");
+        _fake.Tasks[@"\Other"] = Task(@"\Other");
+        _fake.Store.Add(new("MadeUp.Chat_abc123", "ChatStartup", "Made Up Chat", "Made Up Ltd", null, true, null));
+        var list = _startup.ReadAll();
+        string[] ids = [@"Task|\Made Up Updater", "StoreApp|MadeUp.Chat_abc123!ChatStartup"];
+        Assert.Empty(_startup.TurnOff(ids).problems);
+        var after = _startup.Refresh(list, ids);
+        Assert.Equal(1, _fake.Reads);                              // every task was read once, not again after the switch
+        Assert.All(ids, id => Assert.False(after.Items.Single(i => i.Id == id).Enabled));
+        Assert.True(after.Items.Single(i => i.Id == @"Task|\Other").Enabled);
+        Assert.Equal(_startup.ReadAll().Items, after.Items);       // the same as reading everything
+        Assert.Equal(list.KindsRead, after.KindsRead);
+        // and straight back on, checked against what the refreshed list showed
+        _startup.Refresh(after, ids);
+        Assert.Empty(_startup.TurnOn(ids).problems);
+        // a task that's gone is taken off the list
+        _fake.Tasks.Remove(@"\Made Up Updater");
+        Assert.DoesNotContain(_startup.Refresh(after, ids).Items, i => i.Id == ids[0]);
+    }
 
     [Fact]
     public void Switching_a_task_off_uses_only_its_own_switch_and_undo_puts_it_back()

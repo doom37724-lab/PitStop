@@ -163,6 +163,7 @@ sealed class Bridge
         _storage.Forget();
         _lastScan = null;
         _shownReport = null;
+        _lastStartup = null;
     }
 
     static bool Bool(JsonElement m, string name, bool def = false) =>
@@ -228,12 +229,15 @@ sealed class Bridge
                 // the old entries show first; scheduled tasks and Store apps follow when they're read (with a time limit)
                 int before = Volatile.Read(ref _changes);
                 var quick = ReadStartup?.Invoke() ?? _startup.Read();
-                Send("st.list", new { items = quick.items, newIds = NewStartupIds(), reading = true });
-                var full = LookAtStartupNow(seenOnScreen: true);
+                // opened before: the tasks and Store apps from last time show straight away, so the list doesn't jump when they're read again
+                var shown = LastStartup() is { } last ? _startup.Refresh(last, [], quick).Items : quick.items;
+                Send("st.list", new { items = shown, newIds = NewStartupIds(), reading = true });
+                var full = LookAtStartupNow(seenOnScreen: true, quick);
                 // something was switched while the tasks were being read: that reading is out of date, so read again before showing it
                 OneAtATime(_changeGate, () =>
                 {
-                    if (Volatile.Read(ref _changes) != before) full = FullStartupList();
+                    if (Volatile.Read(ref _changes) != before) full = LastStartup() ?? FullStartupList();
+                    KeepStartup(full);
                     Send("st.list", StartupView(full));
                 });
                 break;
@@ -244,9 +248,12 @@ sealed class Bridge
                 bool on = Bool(m, "on");
                 OneAtATime(_changeGate, () =>
                 {
+                    var before = LastStartup();
                     var (change, problems) = on ? _startup.TurnOn(ids) : _startup.TurnOff(ids);
                     if (on && _getSettings().NewStartupNoteOn) StartupWatch.SwitchedOnByOwner(ids);
-                    var full = FullStartupList();
+                    // only what was switched is looked at again: reading every scheduled task each time took a second or more
+                    var full = before is null ? FullStartupList() : _startup.Refresh(before, ids, ReadStartup?.Invoke());
+                    KeepStartup(full);
                     Send("st.done", new { change = ChangeView(change), problems, items = full.Items, newIds = NewStartupIds(), hidden = full.WindowsTasksHidden, slow = full.TimedOut, missing = !full.ExtrasRead });
                 });
                 break;
@@ -698,11 +705,19 @@ sealed class Bridge
 
     // ---------- new at startup ----------
 
-    StartupList FullStartupList(bool remember = true, bool extras = true)
+    StartupList? _lastStartup;
+    int _lastStartupAt;
+
+    /// <summary>The full startup list as last shown, or null when something was changed after it was read (then it's read again).</summary>
+    StartupList? LastStartup() => Volatile.Read(ref _lastStartupAt) == Volatile.Read(ref _changes) ? _lastStartup : null;
+    /// <summary>Only inside OneAtATime(_changeGate): that counts one more change when it ends, and this list already holds it.</summary>
+    void KeepStartup(StartupList full) { _lastStartup = full.ExtrasRead ? full : null; _lastStartupAt = Volatile.Read(ref _changes) + 1; }
+
+    StartupList FullStartupList(bool remember = true, bool extras = true, (List<StartupItem> items, List<string> kindsRead)? classic = null)
     {
         if (ReadStartupAll is { } all) return all();
         if (ReadStartup is { } quick) { var (items, kinds) = quick(); return new(items, kinds, 0, false, true); }
-        return _startup.ReadAll(remember: remember, extras: extras);
+        return _startup.ReadAll(remember: remember, extras: extras, classic: classic);
     }
 
     object StartupView(StartupList l) => new { items = l.Items, newIds = NewStartupIds(), reading = false, hidden = l.WindowsTasksHidden, slow = l.TimedOut, missing = !l.ExtrasRead };
@@ -711,9 +726,9 @@ sealed class Bridge
     /// Reads the startup list and compares it with the known one. Opening the Startup screen counts as seeing what's new there,
     /// so a note waiting about those entries isn't shown afterwards. Only looks: nothing is switched off.
     /// </summary>
-    StartupList LookAtStartupNow(bool seenOnScreen)
+    StartupList LookAtStartupNow(bool seenOnScreen, (List<StartupItem> items, List<string> kindsRead)? classic = null)
     {
-        var list = FullStartupList();
+        var list = FullStartupList(classic: classic);
         if (!_getSettings().NewStartupNoteOn) return list;
         try
         {

@@ -76,9 +76,10 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     /// </summary>
     /// <param name="remember">false for the look by the clock: what the owner saw on the Startup screen stays what a switch is checked against.</param>
     /// <param name="extras">false: only the Run lists and Startup folders (tasks and Store apps aren't read, and their places aren't counted as read).</param>
-    public StartupList ReadAll(CancellationToken ct = default, bool remember = true, bool extras = true)
+    /// <param name="classic">The Run lists and Startup folders when they were read a moment ago, so they aren't read twice.</param>
+    public StartupList ReadAll(CancellationToken ct = default, bool remember = true, bool extras = true, (List<StartupItem> items, List<string> kindsRead)? classic = null)
     {
-        var (items, kinds) = (ReadClassic ?? Read)();
+        var (items, kinds) = classic is { } c ? (c.items, [.. c.kindsRead]) : (ReadClassic ?? Read)();
         ExtrasRead extra;
         if (!extras) extra = new([], [], false, false, false);
         else try { extra = Extras.Read(ct); }
@@ -103,8 +104,49 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
         }
         if (extra.TasksRead) kinds.Add(StartupExtras.TaskKind);
         if (extra.StoreAppsRead) kinds.Add(StartupExtras.StoreKind);
-        var all = items.Concat(more).OrderBy(i => !i.Enabled).ThenBy(i => Order(i.Verdict)).ThenBy(i => i.Name).ToList();
-        return new(all, kinds, hidden, extra.TimedOut, extra.TasksRead && extra.StoreAppsRead);
+        return new(Sorted(items.Concat(more)), kinds, hidden, extra.TimedOut, extra.TasksRead && extra.StoreAppsRead);
+    }
+
+    static List<StartupItem> Sorted(IEnumerable<StartupItem> items) => [.. items.OrderBy(i => !i.Enabled).ThenBy(i => Order(i.Verdict)).ThenBy(i => i.Name)];
+
+    static bool IsExtra(string id) => id.StartsWith(StartupExtras.TaskKind + "|", StringComparison.Ordinal) || id.StartsWith(StartupExtras.StoreKind + "|", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The same list after a switch, without going through every scheduled task and Store app again (that takes a second or more).
+    /// The Run lists and Startup folders are read again (quick), and of the rest only the entries that were switched.
+    /// </summary>
+    public StartupList Refresh(StartupList last, IReadOnlyCollection<string> switched, (List<StartupItem> items, List<string> kindsRead)? classic = null)
+    {
+        var (items, kinds) = classic ?? (ReadClassic ?? Read)();
+        var ids = switched.Where(IsExtra).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var more = new List<StartupItem>();
+        foreach (var i in last.Items.Where(i => IsExtra(i.Id)))
+            if (!ids.Contains(i.Id)) more.Add(i); else if (Again(i) is { } now) more.Add(now);
+        return last with { Items = Sorted(items.Concat(more)), KindsRead = [.. kinds, .. last.KindsRead.Where(k => k is StartupExtras.TaskKind or StartupExtras.StoreKind)] };
+    }
+
+    /// <summary>One task or Store app as it is now, remembered as what the owner sees. Null when the task is gone.</summary>
+    StartupItem? Again(StartupItem i)
+    {
+        string key = i.Id[(i.Id.IndexOf('|') + 1)..];
+        try
+        {
+            if (i.Type == "task")
+            {
+                if (Extras.Task(key) is not { } t) return null;
+                var item = MakeTask(t);
+                lock (_listed) _listed[item.Id] = (StartupExtras.Print(t), item.Name);
+                return item;
+            }
+            var (family, task) = SplitStore(key);
+            var state = Extras.StoreState(family, task);
+            bool byDefault = OnByDefault(i.Id);
+            var (on, canSwitch, why) = StartupExtras.StoreSwitch(state, byDefault);
+            lock (_listed) _listed[i.Id] = (StartupExtras.Print(state, byDefault), i.Name);
+            return i with { Enabled = on, CanSwitch = canSwitch, CantWhy = why };
+        }
+        // can't be read right now: shown as it was, and the next switch checks it again first
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or System.Runtime.InteropServices.COMException) { return i; }
     }
 
     StartupItem MakeTask(RawTask t)
@@ -223,7 +265,6 @@ public sealed class Startup(History history, Func<List<RegWrite>, (bool ok, stri
     /// <summary>Turn the picked entries off (or on). Recorded in the history first; all-users entries ask Windows for admin rights once.</summary>
     (Change change, List<string> problems) Set(IReadOnlyCollection<string> ids, bool on)
     {
-        bool IsExtra(string id) => id.StartsWith(StartupExtras.TaskKind + "|", StringComparison.Ordinal) || id.StartsWith(StartupExtras.StoreKind + "|", StringComparison.Ordinal);
         var problems = new List<string>();
         var extras = PlanExtras(ids.Where(IsExtra).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), on, problems);
         var classic = ids.Where(i => !IsExtra(i)).ToList();
