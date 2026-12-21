@@ -54,6 +54,8 @@ public sealed class GameWatch
     public static readonly TimeSpan MaxStep = TimeSpan.FromSeconds(15);
     public const double CpuBusy = 90, GpuBusy = 95, GpuIdle = 60, MemFull = 90, VramFull = 95, CoreBusy = 90, OtherApp = 20;
     public const double ShareCpu = 0.40, ShareCore = 0.40, ShareGpu = 0.50, ShareMem = 0.25, ShareVram = 0.25, ShareOther = 0.25, KnownEnough = 0.50;
+    /// <summary>A game being played always uses more of the graphics card than this. An average below it means Windows gave the wrong number, as it did for whole evenings of one real game.</summary>
+    public const double GpuTooLow = 5;
     const int MaxSessions = 8, MaxOtherApps = 24;
 
     /// <summary>Programs that can cover the screen from a games folder but aren't games: browsers, players, calls, launchers, tools. Whole file names.</summary>
@@ -99,6 +101,8 @@ public sealed class GameWatch
 
     /// <summary>True while a game is being followed (so the graphics card is worth reading by the clock).</summary>
     public bool Following => _sessions.Count > 0;
+    /// <summary>How many games closed at the last reading, however short they were played.</summary>
+    public int JustClosed { get; private set; }
     (int, long)? _front;   // the game that was in front at the last reading
 
     /// <summary>A game: covers its whole screen, runs from a Steam library or a Games folder, and isn't a browser, player, call app or launcher.</summary>
@@ -115,6 +119,7 @@ public sealed class GameWatch
     public List<GameReport> Feed(GameTick t)
     {
         var done = new List<GameReport>();
+        JustClosed = 0;
         // a game ends when its process is gone; alt-tab, a loading screen or a window in front don't end it
         if (t.Running is { } running)
         {
@@ -122,7 +127,7 @@ public sealed class GameWatch
             foreach (var key in _sessions.Keys.Where(k => !alive.Contains(k)).ToList())
             {
                 var s = _sessions[key];
-                _sessions.Remove(key);
+                _sessions.Remove(key); JustClosed++;
                 if (Judge(s) is { } r) done.Add(r);
             }
         }
@@ -199,14 +204,18 @@ public sealed class GameWatch
         double p = s.Played;
         bool cpuKnown = s.Cpu.Known >= p * KnownEnough, gpuKnown = s.Gpu.Known >= p * KnownEnough, coreKnown = s.Core.Known >= p * KnownEnough;
         bool memKnown = s.Mem.Known >= p * KnownEnough, vramKnown = s.Vram.Known >= p * KnownEnough;
+        // a game on screen with the graphics card at 1% doesn't add up: say so, instead of explaining a wrong number
+        bool gpuOdd = gpuKnown && s.Gpu.Avg < GpuTooLow;
+        if (gpuOdd) gpuKnown = false;
         bool gpuMaxed = gpuKnown && s.Gpu.High >= s.Gpu.Known * ShareGpu;
 
         var numbers = new List<string> { $"Played: {Mins(p)} with the game in front" };
         numbers.Add(cpuKnown ? $"Processor, whole: average {Pct(s.Cpu.Avg!.Value)}, at {Pct(CpuBusy)} or more {Share(s.Cpu.High, s.Cpu.Known)}" : "Processor: can't tell, Windows didn't give enough readings");
         numbers.Add(coreKnown ? $"Busiest part of the game: average {Pct(s.Core.Avg!.Value)} of one core, at {Pct(CoreBusy)} or more {Share(s.Core.High, s.Core.Known)}" : "Busiest part of the game: can't tell");
-        numbers.Add(gpuKnown ? $"Graphics card: average {Pct(s.Gpu.Avg!.Value)}, at {Pct(GpuBusy)} or more {Share(s.Gpu.High, s.Gpu.Known)}" : "Graphics card: can't tell, Windows didn't give its numbers");
+        numbers.Add(gpuKnown ? $"Graphics card: average {Pct(s.Gpu.Avg!.Value)}, at {Pct(GpuBusy)} or more {Share(s.Gpu.High, s.Gpu.Known)}"
+            : gpuOdd ? $"Graphics card: can't tell, Windows said {Pct(s.Gpu.Avg!.Value)}, which is too low for a game being played" : "Graphics card: can't tell, Windows didn't give its numbers");
         numbers.Add(vramKnown ? $"Graphics memory: average {Pct(s.Vram.Avg!.Value)} full, highest {Pct(s.Vram.Peak)}" : "Graphics memory: can't tell");
-        numbers.Add(memKnown ? $"Memory: average {Pct(s.Mem.Avg!.Value)} in use, highest {Pct(s.Mem.Peak)}" : "Memory: can't tell");
+        numbers.Add(memKnown ? $"Memory: average {Pct(s.Mem.Avg!.Value)} in use, highest {Pct(s.Mem.Peak)}{(s.Mem.High >= 60 ? $", nearly full for {Mins(s.Mem.High)}" : "")}" : "Memory: can't tell");
         var other = s.Others.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).FirstOrDefault();
         if (other.Key is not null) numbers.Add($"Busiest other app: {other.Key}, using {Pct(OtherApp)} or more of the processor or graphics card for {Mins(other.Value)}");
 
@@ -258,7 +267,9 @@ public sealed class GameWatch
         else if (!gpuKnown)
         {
             answer = "cantTell"; head = $"PitStop couldn't tell what held {s.Name} back.";
-            why = "The processor wasn't maxed out, but Windows didn't give the graphics card's numbers, so PitStop can't say more.";
+            why = gpuOdd
+                ? "The processor wasn't maxed out for long. Windows' number for the graphics card can't be right, so PitStop can't say if that was the limit."
+                : "The processor wasn't maxed out, but Windows didn't give the graphics card's numbers, so PitStop can't say more.";
         }
         else
         {
@@ -269,8 +280,10 @@ public sealed class GameWatch
         }
         if (answer is "nothing" or "graphics" or "processor" && !coreKnown)
             unsure.Add("PitStop couldn't see the game's busiest part, so it can't rule out one processor core holding it back.");
-        if (answer is "nothing" && coreKnown && s.Core.High > 0 && s.Core.High < s.Core.Known * ShareCore)
-            unsure.Add($"One processor core was maxed out for {Mins(s.Core.High)}, which is too short to call.");
+        if ((answer is "nothing" || answer is "cantTell" && cpuKnown) && coreKnown && s.Core.High > 0 && s.Core.High < s.Core.Known * ShareCore)
+            unsure.Add($"One processor core was maxed out for {Mins(s.Core.High)} ({Share(s.Core.High, s.Core.Known)}), which is too little to call.");
+        if (memKnown && s.Mem.High >= 60 && answer != "memory")
+            unsure.Add($"Memory was nearly full for {Mins(s.Mem.High)}, up to {Pct(s.Mem.Peak)}. If the game stuttered now and then, that may be why: closing other apps first helps.");
 
         return new GameReport
         {
@@ -393,6 +406,27 @@ public sealed class GameNotes
 }
 
 /// <summary>
+/// "Back to normal" by itself, when the owner switched it on: some time after the last game closed, so a game that restarts
+/// itself, or a quick second round, doesn't bring the background apps back in the middle.
+/// </summary>
+public sealed class BackAfterGame
+{
+    public static readonly TimeSpan Wait = TimeSpan.FromMinutes(2);
+    DateTime? _closedAt;
+
+    /// <summary>True once, when it's time to reopen what Game mode closed.</summary>
+    public bool Now(DateTime utc, bool on, bool lastGameClosed, bool gameOpen)
+    {
+        if (!on || gameOpen) { _closedAt = null; return false; }
+        if (lastGameClosed) _closedAt = utc;
+        if (_closedAt is not { } at) return false;
+        if (utc < at) { _closedAt = utc; return false; }   // the clock was set back
+        if (utc - at < Wait) return false;
+        _closedAt = null; return true;
+    }
+}
+
+/// <summary>
 /// Joins the readings PitStop takes anyway to the after-game report: works out the game in front from the window, asks for the
 /// program's file only once per process (the same question PitStop asks to name apps), and says what to read next time
 /// (the graphics card and the game's busiest part only while a game is in front).
@@ -413,9 +447,15 @@ public sealed class GameFollower(Func<int, string?> pathOf, Func<DateTime, DateT
 
     /// <summary>The game in front after the last reading, or default when none: read its busiest part and the graphics card next time.</summary>
     public (int pid, long created) GameInFront { get; private set; }
+    /// <summary>A game closed at the last reading and no other game is still open.</summary>
+    public bool LastGameClosed { get; private set; }
+
+    /// <summary>A game is open, in front or not.</summary>
+    public bool GameOpen => _watch.Following;
 
     public List<GameReport> Feed(Snapshot s, (int pid, bool coversScreen)? front, DateTime utc, Func<ProcSample, string> nameOf)
     {
+        LastGameClosed = false;
         if (!_on) return [];
         ForegroundApp? fg = null;
         if (front is { } f && s.Processes?.FirstOrDefault(p => p.Pid == f.pid) is { } proc)
@@ -433,6 +473,7 @@ public sealed class GameFollower(Func<int, string?> pathOf, Func<DateTime, DateT
         // the busiest part is only measured for the game that was in front last time; a reading for any other process is dropped
         double? busiest = fg is not null && (fg.Pid, fg.CreateTime) == GameInFront ? s.BusiestThread : null;
         var done = _watch.Feed(new GameTick(utc, fg, running, s.CpuPercent, s.GpuDrawPercent ?? s.GpuPercent, s.MemPercent, s.VramPercent, busiest, s.Apps));
+        LastGameClosed = _watch.JustClosed > 0 && !_watch.Following;
         GameInFront = GameWatch.IsGame(fg) ? (fg!.Pid, fg.CreateTime) : default;
         return done;
     }

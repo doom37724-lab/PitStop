@@ -630,6 +630,7 @@ function renderSettings(s) {
   <div class="card">
     <div class="setrow"><div><b>Weekly cleanup check</b><div class="meta">Once a week, when your PC is idle and no game is full-screen, PitStop looks for files to clean and tells you if 2 GB or more could be freed. It never removes anything by itself.${s.lastWeeklyCheck ? ` Last check: ${h(s.lastWeeklyCheck)}.` : ""}</div></div><input type="checkbox" class="switch" id="seWeekly" ${s.weeklyCheckOn ? "checked" : ""}></div>
     <div class="setrow"><div><b>After-game report</b><div class="meta">When a game you played for 10 minutes or more closes, PitStop notes by the clock what probably held it back, like the processor or the graphics card. Never while you play, and never more than once per game. Reports stay on this PC.</div></div><input type="checkbox" class="switch" id="seGame" ${s.afterGameOn !== false ? "checked" : ""}></div>
+    <div class="setrow"><div><b>Back to normal by itself</b><div class="meta">About 2 minutes after your last game closes, PitStop reopens the apps Game mode closed, the same as pressing Back to normal. It does nothing if Game mode wasn't on, and only notices games in a Steam library or a Games folder.</div></div><input type="checkbox" class="switch" id="seBack" ${s.backAfterGameOn === true ? "checked" : ""}></div>
     <div class="setrow"><div><b>New at startup note</b><div class="meta">When a program adds itself to the apps that start with Windows, PitStop tells you once by the clock. It never switches anything off by itself. The list it compares with stays on this PC.</div></div><input type="checkbox" class="switch" id="seNewStartup" ${s.newStartupOn !== false ? "checked" : ""}></div>
     <div class="setrow"><div><b>New version note</b><div class="meta">PitStop asks GitHub for the newest version number. GitHub sees your internet address, like any website does. Nothing about your PC is sent. It asks once a day at most, and only tells you about a newer version once. It never downloads or installs anything.</div></div><input type="checkbox" class="switch" id="seVersion" ${s.versionCheckOn === true ? "checked" : ""}></div>
     <div class="setrow"><div><b>Start PitStop with Windows</b><div class="meta">Starts quietly by the clock (about 25 MB of memory) so warnings work from the moment you sign in.</div></div><input type="checkbox" class="switch" id="seStart" ${s.startWithWindows ? "checked" : ""}></div>
@@ -644,13 +645,14 @@ function renderSettings(s) {
   out();
   const save = (now = false) => {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked, afterGameOn: $("seGame").checked, newStartupOn: $("seNewStartup").checked, versionCheckOn: $("seVersion").checked })), now ? 0 : 400);
+    saveTimer = setTimeout(() => (seSaving++, host("se.save", { warningsOn: $("seWarn").checked, cpuLimit: +$("seCpu").value, memoryLimit: +$("seMem").value, minutes: +$("seMin").value, startWithWindows: $("seStart").checked, weeklyCheckOn: $("seWeekly").checked, afterGameOn: $("seGame").checked, backAfterGameOn: $("seBack").checked, newStartupOn: $("seNewStartup").checked, versionCheckOn: $("seVersion").checked })), now ? 0 : 400);
   };
   ["seCpu", "seMem", "seMin"].forEach(id => $(id).oninput = () => { out(); save(); });
   $("seWarn").onchange = () => save(true);
   $("seStart").onchange = () => save(true);
   $("seWeekly").onchange = () => save(true);
   $("seGame").onchange = () => save(true);
+  $("seBack").onchange = () => save(true);
   $("seNewStartup").onchange = () => save(true);
   $("seVersion").onchange = () => save(true);
   verSettings = s; ver = { asking: ver.asking, kind: "", newest: null };

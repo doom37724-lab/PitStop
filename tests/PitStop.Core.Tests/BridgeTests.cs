@@ -141,6 +141,9 @@ public class BridgeTests : IDisposable
 
         Ask(new { type = "se.save", warningsOn = true, cpuLimit = 70, memoryLimit = 40, minutes = 3, weeklyCheckOn = true, afterGameOn = false }, "se.state");
         Assert.False(_settings.AfterGameReportOn);
+        Assert.False(_settings.BackAfterGameOn);                                     // off until switched on
+        Assert.True(Ask(new { type = "se.save", backAfterGameOn = true }, "se.state").GetProperty("backAfterGameOn").GetBoolean());
+        Assert.Null(_bridge.BackToNormalAfterGame());                                // Game mode isn't on: nothing happens
         Assert.False(Ask(new { type = "gr.list" }, "gr.list").GetProperty("on").GetBoolean());
     }
 

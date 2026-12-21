@@ -447,6 +447,9 @@
     ok(id("seGame") && !id("seGame").checked, "Settings shows the switch as it is");
     flip(id("seGame"), true); await new Promise(r => setTimeout(r, 450));
     same(last("se.save")?.afterGameOn, true, "the switch is saved");
+    ok(id("seBack") && !id("seBack").checked, "Back to normal by itself is off at first");
+    flip(id("seBack"), true); await new Promise(r => setTimeout(r, 450));
+    same(last("se.save")?.backAfterGameOn, true, "and its switch is saved"); say(settings("x"));   // every save gets an answer
   });
   await test("new at startup", async () => {
     const entry = (n, enabled = true) => ({ id: "UserRun|" + n, name: n, what: "x", why: "y", verdict: "Your choice", publisher: null, command: "C:\\Made up\\" + n + ".exe", enabled, allUsers: false });

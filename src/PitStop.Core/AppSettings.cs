@@ -22,6 +22,8 @@ public sealed record AppSettings
     public DateTime? LastWeeklyCheck { get; init; }
     /// <summary>After a game closes, note by the clock what probably held it back. Kept only on this PC; never during a game.</summary>
     public bool AfterGameReportOn { get; init; } = true;
+    /// <summary>Off until the owner switches it on: a little after the last game closes, reopen what Game mode closed ("Back to normal").</summary>
+    public bool BackAfterGameOn { get; init; }
     /// <summary>When a program adds itself to startup, say so once by the clock. Never switches anything off. Known list kept only on this PC.</summary>
     public bool NewStartupNoteOn { get; init; } = true;
     /// <summary>Off until the owner switches it on: once a day, ask GitHub for the newest version number (see VersionCheck).</summary>

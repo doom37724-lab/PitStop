@@ -637,6 +637,7 @@ sealed class Bridge
                     DownloadsAgeDays = (int)Num("downloadsAgeDays", s.DownloadsAgeDays, 7, 3650),
                     WeeklyCheckOn = Bool(m, "weeklyCheckOn", s.WeeklyCheckOn),
                     AfterGameReportOn = Bool(m, "afterGameOn", s.AfterGameReportOn),
+                    BackAfterGameOn = Bool(m, "backAfterGameOn", s.BackAfterGameOn),
                     NewStartupNoteOn = Bool(m, "newStartupOn", s.NewStartupNoteOn),
                     VersionCheckOn = Bool(m, "versionCheckOn", s.VersionCheckOn),
                 });
@@ -651,6 +652,23 @@ sealed class Bridge
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// "Back to normal" without a click, after the last game closed (only when the owner switched that on). The same undo as the
+    /// button, so it's in History too. Null when Game mode isn't on.
+    /// </summary>
+    public string? BackToNormalAfterGame()
+    {
+        string? said = null;
+        OneAtATime(_changeGate, () =>
+        {
+            if (_game.Active() is not { } active) return;
+            var (ok, note) = _history.Undo(active.Id);
+            said = note;
+            Send("gm.stopped", new { ok, note });
+        });
+        return said;
     }
 
     /// <summary>A new after-game report was kept (from the reading loop): bring the list on the page up to date.</summary>
@@ -685,6 +703,7 @@ sealed class Bridge
         {
             s.WarningsOn, s.CpuLimit, s.MemoryLimit, s.Minutes, s.DownloadsAgeDays, s.WeeklyCheckOn,
             afterGameOn = s.AfterGameReportOn,
+            backAfterGameOn = s.BackAfterGameOn,
             newStartupOn = s.NewStartupNoteOn,
             versionCheckOn = s.VersionCheckOn,
             newestVersion = NewerThanMe(s),

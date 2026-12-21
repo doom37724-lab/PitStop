@@ -375,9 +375,12 @@ public sealed class MainForm : Form
     {
         try
         {
-            _games.Enabled = _settings.AfterGameReportOn;
-            if (!_games.Enabled) { _notes.Clear(); return; }
+            _games.Enabled = _settings.AfterGameReportOn || _settings.BackAfterGameOn;
+            if (!_settings.AfterGameReportOn) _notes.Clear();
+            if (!_games.Enabled) { _backAfterGame.Now(DateTime.UtcNow, false, false, false); return; }
             var done = _games.Feed(snap, PitStop.Core.Native.ForegroundWindow.Read(), DateTime.UtcNow, _sampler.NameOf);
+            if (_backAfterGame.Now(DateTime.UtcNow, _settings.BackAfterGameOn, _games.LastGameClosed, _games.GameOpen)) BackToNormal();
+            if (!_settings.AfterGameReportOn) return;
             foreach (var r in done)
             {
                 // each one is kept on its own, so one that can't be saved doesn't lose the others
@@ -395,6 +398,18 @@ public sealed class MainForm : Form
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("the after-game report", ex); }   // never stop the readings over it
     }
+
+    readonly BackAfterGame _backAfterGame = new();
+
+    /// <summary>Reopens what Game mode closed, off the reading loop: starting apps can take a while.</summary>
+    void BackToNormal() => _ = Task.Run(() =>
+    {
+        try
+        {
+            if (_bridge.BackToNormalAfterGame() is { } said) _clock.Add(new ClockNote(ClockNote.Back, "Back to normal", NoteText.Cut(said, 250), "game"));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorLog.Shared.Add("back to normal after a game", ex); }
+    });
 
     // ---------- notes by the clock ----------
 

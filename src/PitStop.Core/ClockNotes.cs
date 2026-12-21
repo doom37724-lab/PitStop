@@ -6,7 +6,7 @@ namespace PitStop.Core;
 /// </summary>
 public sealed record ClockNote(string Kind, string Title, string Text, string? View, string? Report = null, bool WaitForQuiet = true, int Seconds = 10)
 {
-    public const string Hog = "hog", Weekly = "weekly", Game = "game", Startup = "startup", Version = "version", Tip = "tip";
+    public const string Hog = "hog", Weekly = "weekly", Game = "game", Startup = "startup", Version = "version", Tip = "tip", Back = "back";
     public IReadOnlyList<string> Ids { get; init; } = [];
 }
 

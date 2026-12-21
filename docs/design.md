@@ -205,6 +205,8 @@ What it is: after a game closes, a small note by the clock says what probably he
 8. Can't tell: the processor wasn't maxed out but Windows didn't give the graphics card's numbers for at least half the time.
 9. Nothing stood out. If the graphics card was under 60% for at least half the time, it adds that this often means a frame limit or V-Sync.
 
+An average under 5% for the graphics card while a game was in front can't be right, so it counts as "Windows didn't give the numbers", never as a frame limit. (Two real Marvel Rivals reports showed 1%.) When memory was nearly full for a while but too short for rule 3, the report still says for how many minutes.
+
 It never says "the processor was fine" from the total alone: when PitStop couldn't see the game's busiest part, the report says it can't rule out one core. Short one-core spikes are mentioned but not blamed. Every report lists the numbers (averages and how much of the time each part was maxed out), and a "can't tell" line instead of a 0 for anything Windows didn't give.
 
 **The extra readings, and what they cost.**
@@ -218,6 +220,8 @@ It never says "the processor was fine" from the total alone: when PitStop couldn
 - While no game is in front, nothing extra is read except which window is in front.
 
 **The note and the report.** The note by the clock comes only after the game closed, never while a game (or anything full screen) is in front, at most one per game session, and never takes the keyboard or mouse. If several games closed, it says how many more are waiting. Clicking it opens Game mode with that report open. Game mode lists the last reports; each has Open and Delete, and there's Delete all. Delete asks first and can't be undone. Settings has a switch, "After-game report" (on by default); off means nothing is followed, games being followed are forgotten, and no note comes. Old reports stay until deleted.
+
+**Back to normal by itself.** A second switch in Settings (off by default): 2 minutes after the last followed game closed, PitStop does the same as pressing Back to normal, once, and says so by the clock. Opening a game in those 2 minutes cancels it. It does nothing when Game mode wasn't on. With only this switch on, games are followed but no reports are made.
 
 **Where it's kept.** `game-reports.json` next to the settings, only on this PC, at most 10 reports, newest first. A damaged or oversized file reads as empty. Game names are cut to 64 letters, and hidden or control characters are taken out; the page shows every text as plain text.
 

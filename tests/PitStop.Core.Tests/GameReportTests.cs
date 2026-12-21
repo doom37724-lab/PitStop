@@ -89,6 +89,54 @@ public class GameReportTests
     }
 
     [Fact]
+    public void A_graphics_card_at_1_percent_during_a_game_is_a_wrong_number_not_a_frame_limit()
+    {
+        // real evenings of a real game came out like this: 1% for 89 minutes
+        var r = Played(p => { p.Cpu = 35; p.Gpu = 1; p.Core = 65; });
+        Assert.Equal("cantTell", r.Answer);
+        Assert.DoesNotContain("frame limit", r.Explain);
+        Assert.Contains("can't be right", r.Explain);
+        Assert.Contains(r.Numbers, n => n.StartsWith("Graphics card: can't tell, Windows said 1%"));
+        Assert.Equal("nothing", Played(p => { p.Cpu = 35; p.Gpu = 14; p.Core = 65; }).Answer);   // a light game is still believed
+        Assert.Equal("core", Played(p => { p.Cpu = 35; p.Gpu = 1; p.Core = 99; }).Answer);       // what is known still counts
+    }
+
+    [Fact]
+    public void Memory_that_was_nearly_full_for_a_while_is_mentioned()
+    {
+        var p = Start(); p.For(TimeSpan.FromMinutes(27)); p.Mem = 99; p.For(TimeSpan.FromMinutes(3));
+        var r = p.Close();
+        Assert.Equal("nothing", r.Answer);
+        Assert.Contains(r.Numbers, n => n.Contains("highest 99%, nearly full for 3 minutes"));
+        Assert.Contains(r.Unsure, u => u.Contains("Memory was nearly full for 3 minutes, up to 99%"));
+    }
+
+    [Fact]
+    public void Back_to_normal_waits_a_little_after_the_last_game()
+    {
+        var b = new BackAfterGame(); var t = T0;
+        Assert.False(b.Now(t, true, true, false));                                  // just closed
+        Assert.False(b.Now(t.AddSeconds(60), true, false, false));
+        Assert.False(b.Now(t.AddSeconds(70), true, false, true));                   // a game opened again: forget it
+        Assert.False(b.Now(t.AddMinutes(10), true, false, false));
+        Assert.False(b.Now(t.AddMinutes(20), true, true, false));
+        Assert.True(b.Now(t.AddMinutes(22), true, false, false));
+        Assert.False(b.Now(t.AddMinutes(23), true, false, false));                  // once
+        Assert.False(b.Now(t.AddMinutes(30), false, true, false));                  // switched off
+        Assert.False(b.Now(t.AddMinutes(40), true, false, false));
+    }
+
+    [Fact]
+    public void Even_a_short_game_counts_as_closed()
+    {
+        var w = new GameWatch(u => u); var p = new Play(w);
+        p.For(TimeSpan.FromMinutes(1)); Assert.True(w.Following); Assert.Equal(0, w.JustClosed);
+        p.Running.Remove((100, 1)); p.Front = Desktop; p.Tick();
+        Assert.Equal(1, w.JustClosed); Assert.False(w.Following); Assert.Empty(p.Reports);
+        p.Tick(); Assert.Equal(0, w.JustClosed);
+    }
+
+    [Fact]
     public void Full_graphics_memory_says_so_and_that_some_games_fill_it_on_purpose()
     {
         var r = Played(p => { p.Vram = 98; p.Gpu = 99; });
@@ -234,7 +282,7 @@ public class GameReportTests
         p.Core = 40; p.For(TimeSpan.FromMinutes(27));
         var r = p.Close();
         Assert.Equal("nothing", r.Answer);
-        Assert.Contains(r.Unsure, u => u.Contains("too short to call"));
+        Assert.Contains(r.Unsure, u => u.Contains("too little to call"));
     }
 
     // ---------- trying to make it pick wrong: two things at once, and values right at the edge ----------
